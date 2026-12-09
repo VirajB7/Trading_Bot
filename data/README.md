@@ -43,7 +43,11 @@ quota bypasses, bulk downloads, or persistent quota/cache machinery (T4).
 The standard-library HTTP client uses the data paths in installed FYERS SDK
 3.3.0. It avoids that SDK's automatic log-file creation and parses JSON prices
 directly into `Decimal`. Redirects are rejected so authorization cannot be
-forwarded to another destination. Error responses are not logged or saved.
+forwarded to another destination. Requests identify the application with an
+explicit User-Agent: FYERS' edge rejected urllib's default signature with HTTP
+403 during the credential check, while the application signature reached FYERS
+and returned HTTP 401 for the supplied credentials. That checks transport only;
+it does not verify history access. Error responses are not logged or saved.
 
 ## Output and evidence
 

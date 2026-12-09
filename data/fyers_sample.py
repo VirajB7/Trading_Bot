@@ -86,6 +86,7 @@ class FyersClient:
                 "Authorization": self._authorization,
                 "version": "3",
                 "Accept": "application/json",
+                "User-Agent": "nifty-straddle-bot/0.1",
             },
             method="GET",
         )

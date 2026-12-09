@@ -256,6 +256,8 @@ def test_client_uses_read_only_endpoint_and_decimal_json():
     assert request.full_url.startswith(BASE + "/history?")
     assert request.get_method() == "GET"
     assert request.get_header("Authorization") == "app-100:SECRET"
+    # FYERS' edge rejects urllib's default signature before checking credentials.
+    assert request.get_header("User-agent") == "nifty-straddle-bot/0.1"
     with pytest.raises(SampleError, match="Unsupported"):
         client.get("place_order", {})
 
