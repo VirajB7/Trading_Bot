@@ -16,6 +16,7 @@ import pytest
 from data.fyers_sample import (
     BASE,
     FyersClient,
+    FyersHTTPError,
     _data_path,
     _NoRedirect,
     collect_sample,
@@ -292,6 +293,51 @@ def test_request_budget_prevents_network_call():
     with pytest.raises(SampleError, match="budget exhausted"):
         client.get("expired_history", {})
     client._opener.open.assert_not_called()
+
+
+def test_client_paces_requests_below_standard_limits(monkeypatch):
+    now = [100.0]
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr("data.fyers_sample.monotonic", lambda: now[0])
+    monkeypatch.setattr("data.fyers_sample.sleep", sleep)
+    response = Mock()
+    response.__enter__ = Mock(return_value=response)
+    response.__exit__ = Mock(return_value=False)
+    response.read.return_value = b'{"s":"ok","candles":[]}'
+    client = FyersClient("app-100", "SECRET")
+    client._opener = Mock()
+    client._opener.open.return_value = response
+    client.get("history", {})
+    client.get("history", {})
+    client.get("history", {})
+    assert waits == [1.25, 1.25]
+
+
+def test_rate_limit_diagnostics_and_latched_stop():
+    client = FyersClient("app-100", "SECRET")
+    client._opener = Mock()
+    client._opener.open.side_effect = HTTPError(
+        BASE,
+        429,
+        "SECRET",
+        {"Retry-After": "60"},
+        io.BytesIO(b'{"s":"error","code":-429,"message":"SECRET"}'),
+    )
+    with pytest.raises(FyersHTTPError) as caught:
+        client.get("history", {})
+    assert caught.value.operation == "history"
+    assert caught.value.provider_code == -429
+    assert caught.value.retry_after_seconds == 60
+    assert "SECRET" not in str(caught.value)
+    with pytest.raises(SampleError, match="no further requests"):
+        client.get("expired_history", {})
+    assert client._opener.open.call_count == 1
+    assert client.expired_requests == 0
 
 
 def test_sample_round_trip_uses_fixed_pair_and_reports_only_sample_overlap(fixture):

@@ -1,10 +1,10 @@
 # T3: FYERS Standard sample
 
-T3 is **pending authenticated verification**. The saved unit-test fixture is
-explicitly synthetic protocol data, not a broker download. Timestamp convention,
-actual coverage overlap, symbols, and historical metadata availability have not
-yet been verified against this account's API output. Do not mark T3 complete
-based on the offline tests.
+T3's authenticated sample was **verified on 10 December 2026**. See
+[T3_VERIFICATION.md](T3_VERIFICATION.md) for observed facts and limits. The tests
+include both explicitly synthetic protocol data and a sanitized actual FYERS
+capture at `tests/data/fixtures/fyers_20261125.json`. Full historical coverage and
+date-effective lot/tick metadata remain T4 work.
 
 ## Run
 
@@ -22,7 +22,7 @@ From the repository root, with credentials already exported:
   --minutes 30 --output data/sample.json
 ```
 
-These dates are **illustrative, not verified**. Choose an actual trading session
+These dates were verified in the T3 capture. For another run, choose a trading session
 before a listed expiry that has already expired, within your Standard plan's
 history allowance. Discovery must confirm the requested expiry. The default
 window is 09:15–09:45 IST; `--minutes` accepts 10–60 in multiples of five.
@@ -39,6 +39,10 @@ to the remaining allowance (0–10). A lower budget can stop the run mid-sample.
 This per-run cap cannot track requests from previous runs or other applications;
 respect the account-wide ten-per-day limit. There are no automatic retries,
 quota bypasses, bulk downloads, or persistent quota/cache machinery (T4).
+Requests are spaced at least 1.25 seconds apart within a run, below Standard's
+5-per-second and 50-per-minute ceilings. HTTP errors report only the operation,
+numeric provider code, and numeric Retry-After when supplied. After HTTP 429 the
+client refuses further calls for that run; it never retries automatically.
 
 The standard-library HTTP client uses the data paths in installed FYERS SDK
 3.3.0. It avoids that SDK's automatic log-file creation and parses JSON prices
@@ -84,10 +88,12 @@ An inconclusive completed download is saved for diagnosis; a failed request is
 not relabeled as an empty successful sample. Metadata absence is an explicitly
 reportable T3 finding, not permission to assume historical values.
 
-After a successful authenticated run, copy the allowlisted response subset to
-`tests/data/fixtures/` with its capture provenance, add regression assertions for
-the observed facts, and summarize the exact findings. Only then mark T3 `[x]`
-in `TASKS.md`; leave T4 untouched.
+The verified response subset is saved in `tests/data/fixtures/` with capture
+provenance and regression assertions for observed facts. Its discovery list is
+trimmed to the chosen CE/PE symbols; the full list had 564 option symbols. The
+local `data/sample.json` retains the complete sanitized download and shared-model
+snapshots but is ignored by Git to avoid duplicating fixtures on every run.
+T4 remains untouched.
 
 ## Offline checks
 

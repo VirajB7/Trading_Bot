@@ -9,7 +9,7 @@ Track progress here. Always complete one task at a time, run tests, and commit b
 - [x] **T2 (Antigravity):** Implement shared domain types & invariants in `models.py` + `tests/test_models.py`.
 
 ## Phase 2: Data Verification & Strategy Math (Codex)
-- [ ] **T3 (Codex — `data/`):** Verify FYERS Standard API sample download (NIFTY spot 1m + one expired ATM CE/PE pair). Confirm `Asia/Kolkata` timestamp convention (bar-open vs bar-close), coverage overlap, and contract symbol format before bulk downloads.
+- [x] **T3 (Codex — `data/`):** Verify FYERS Standard API sample download (NIFTY spot 1m + one expired ATM CE/PE pair). Confirm `Asia/Kolkata` timestamp convention (bar-open vs bar-close), coverage overlap, and contract symbol format before bulk downloads.
 - [ ] **T4 (Codex — `data/`):** Build resumable, quota-aware cache (`10 expired-contract requests/day`), date-effective contract metadata loader (lot size, tick size, expiry calendar), 1m synchronization (no forward-fill), 5m spot aggregation, and data quality report.
 - [ ] **T5 (Codex — `strategy/`):** Implement 5m spot indicator calculator (SMA-seeded EMA20/EMA50 with `alpha = 2/(n+1)`, Wilder ATR14/ADX14, 250-candle warmup across sessions without synthetic overnight bars) + fixture tests.
 - [ ] **T6 (Codex — `strategy/`):** Implement ORB (`09:15–09:30`), ATM strike selection (nearest, tie -> lower strike), expiry selection (>= 2 trading sessions after today including expiry), Basket 1 & Basket 2 entry rules, 15m cooldown, and pure exit-condition checks + no-lookahead tests.

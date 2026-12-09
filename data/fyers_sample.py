@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
+from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -60,6 +61,22 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class FyersHTTPError(SampleError):
+    """Non-secret provider diagnostics; deliberately excludes response messages."""
+
+    def __init__(self, status: int, operation: str, code: int | None, retry_after: int | None):
+        self.status = status
+        self.operation = operation
+        self.provider_code = code
+        self.retry_after_seconds = retry_after
+        detail = f"FYERS HTTP {status} during {operation}"
+        if code is not None:
+            detail += f"; provider code {code}"
+        if retry_after is not None:
+            detail += f"; Retry-After {retry_after}s"
+        super().__init__(detail + "; stopped without retry")
+
+
 class FyersClient:
     """Bounded, read-only REST client using SDK 3.3.0's data endpoint paths."""
 
@@ -72,14 +89,24 @@ class FyersClient:
         self._opener = build_opener(_NoRedirect())
         self._budget = expired_budget
         self.expired_requests = 0
+        self._next_request_at = 0.0
+        self._rate_limited = False
 
     def get(self, operation: str, parameters: Mapping) -> dict:
         if operation not in ENDPOINTS:
             raise SampleError("Unsupported sample operation")
+        if self._rate_limited:
+            raise SampleError("Client stopped after a rate limit; no further requests this run")
         if operation == "expired_history":
             if self.expired_requests >= self._budget:
                 raise SampleError("Sample expired-request budget exhausted; no automatic retries")
             self.expired_requests += 1
+        wait = self._next_request_at - monotonic()
+        if wait > 0:
+            sleep(wait)
+        # At most 48 requests/minute, below Standard's 5/s and 50/min limits.
+        # This is single-run pacing, not T4's persistent account-wide quota cache.
+        self._next_request_at = monotonic() + 1.25
         request = Request(
             BASE + ENDPOINTS[operation] + "?" + urlencode(parameters),
             headers={
@@ -94,8 +121,21 @@ class FyersClient:
             with self._opener.open(request, timeout=30) as response:
                 payload = json.loads(response.read(), parse_float=Decimal)
         except HTTPError as exc:
-            exc.close()
-            raise SampleError(f"FYERS HTTP {exc.code}; stopped without retry") from None
+            code = retry_after = None
+            try:
+                retry = exc.headers.get("Retry-After", "").strip()
+                if re.fullmatch(r"\d{1,6}", retry):
+                    retry_after = int(retry)
+                try:
+                    error = json.loads(exc.read())
+                except (ValueError, UnicodeError):
+                    error = None
+                if isinstance(error, dict) and type(error.get("code")) is int:
+                    code = error["code"]
+            finally:
+                exc.close()
+            self._rate_limited = exc.code == 429
+            raise FyersHTTPError(exc.code, operation, code, retry_after) from None
         except (URLError, OSError, TimeoutError):
             raise SampleError("FYERS connection failed; stopped without retry") from None
         except (ValueError, UnicodeError):
