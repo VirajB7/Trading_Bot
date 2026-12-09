@@ -51,3 +51,29 @@ Rules:
 - **Cross-review checkpoints:**
   - Antigravity audits `strategy/` and `data/` diffs for lookahead bias, Wilder/EMA warmup accuracy, ATM tie-breaking, expiry session counting, and missing-data invalidation.
   - Codex writes adversarial edge-case tests against `risk/` and `execution/` mocks (incomplete multi-leg fills, profit-floor breaches, insufficient cash, percentage-mode daily-allowance skips).
+
+---
+
+## 4. Guided Learning Mode (User Writes Core Logic)
+
+Unless the user explicitly says `"implement it fully yourself"`, operate in **Guided Learning Mode** for all new implementation tasks (`T4` onward):
+
+1. **What the agent writes (scaffolding & tests):**
+   - Create the target module files, imports, dataclasses/helper types, and function/method signatures with full Python 3.11+ type hints and docstrings.
+   - Write the non-core boilerplate: file/cache I/O, JSON/CSV serialization, HTTP/API plumbing, error wrappers, and logging.
+   - Write complete unit tests in `tests/` covering happy paths and edge cases from `SPEC.md` (tests should initially fail with `NotImplementedError` on the user-owned functions).
+2. **What the user writes (core logic):**
+   - Leave core algorithmic, trading, math, synchronization, risk, and state-transition logic unimplemented inside clearly marked blocks:
+     ```python
+     # TODO(user): <one-line goal> (SPEC.md §<section>)
+     # Steps:
+     # 1. ...
+     # 2. ...
+     # Hint (Python): <optional brief syntax/stdlib reminder, e.g. Decimal / bisect / zip>
+     raise NotImplementedError("TODO(user): <short label>")
+     ```
+   - Keep pseudocode concise (3–6 bullet steps) without spoiling the full Python code.
+3. **Interactive assist flow:**
+   - After creating the scaffold and tests, reply with the ordered list of `# TODO(user):` functions to fill in and stop—wait for the user to write them.
+   - When the user says they wrote a function (or asks for help/syntax), run the targeted `pytest` tests, explain any Python syntax issues, type mismatches, or trading edge-case bugs, and let the user fix them (only write the solution if the user explicitly asks).
+   - Mark the task `[x]` in `TASKS.md` only after the user's code is in place and all tests for that task pass.
