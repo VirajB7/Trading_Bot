@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nifty-straddle-bot"
+version = "0.1.0"
+description = "Intraday NIFTY ATM long straddle strategy, backtester, and FYERS multi-leg execution engine"
+readme = "SPEC.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+fyers = [
+    "fyers-apiv3>=3.1",
+]
+
+[tool.setuptools]
+py-modules = ["models"]
+packages = ["strategy", "data", "risk", "execution", "engine"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-v"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Secrets & local config
+.env
+.env.*
+*.token
+*.key
+secrets/
+
+# Local data & backtest artifacts
+data_cache/
+raw_data/
+normalized_data/
+reports/
+logs/
+*.parquet
+*.sqlite
+*.db

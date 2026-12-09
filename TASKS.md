@@ -1,0 +1,27 @@
+# TASKS.md — Implementation Plan & Agent Handoffs
+
+Track progress here. Always complete one task at a time, run tests, and commit before handing off.
+
+---
+
+## Phase 1: Foundation & Contracts
+- [x] **T1 (Antigravity):** Create `SPEC.md`, `AGENTS.md`, `TASKS.md`, `pyproject.toml`, `.gitignore`, and package layout.
+- [x] **T2 (Antigravity):** Implement shared domain types & invariants in `models.py` + `tests/test_models.py`.
+
+## Phase 2: Data Verification & Strategy Math (Codex)
+- [ ] **T3 (Codex — `data/`):** Verify FYERS Standard API sample download (NIFTY spot 1m + one expired ATM CE/PE pair). Confirm `Asia/Kolkata` timestamp convention (bar-open vs bar-close), coverage overlap, and contract symbol format before bulk downloads.
+- [ ] **T4 (Codex — `data/`):** Build resumable, quota-aware cache (`10 expired-contract requests/day`), date-effective contract metadata loader (lot size, tick size, expiry calendar), 1m synchronization (no forward-fill), 5m spot aggregation, and data quality report.
+- [ ] **T5 (Codex — `strategy/`):** Implement 5m spot indicator calculator (SMA-seeded EMA20/EMA50 with `alpha = 2/(n+1)`, Wilder ATR14/ADX14, 250-candle warmup across sessions without synthetic overnight bars) + fixture tests.
+- [ ] **T6 (Codex — `strategy/`):** Implement ORB (`09:15–09:30`), ATM strike selection (nearest, tie -> lower strike), expiry selection (>= 2 trading sessions after today including expiry), Basket 1 & Basket 2 entry rules, 15m cooldown, and pure exit-condition checks + no-lookahead tests.
+
+> **Checkpoint A (Antigravity Review):** Audit `data/` and `strategy/` `git diff` against `SPEC.md` (lookahead bias, warmup carryover, fixed-strike preservation, missing-price invalidation).
+
+## Phase 3: Risk, Execution & Replay Engine (Antigravity)
+- [ ] **T7 (Antigravity — `risk/`):** Implement date-effective FYERS fee/tax calculator (`₹20/executed leg`, STT, exchange, GST, stamp, SEBI), adverse slippage model (`max(1 tick, 0.25%)` + 2x stress mode), cash check, daily P&L / target (`+₹3,000`) / profit-floor (`+₹1,500`) / loss-limit (`-₹1,500`) state machine, and 5% persistent drawdown shutdown.
+- [ ] **T8 (Antigravity — `execution/`):** Implement simulated 1m-delay backtest executor (and 15:14 trigger -> 15:15 square-off) plus FYERS `place_multileg_order` live/paper adapter with incomplete/mismatched fill cancellation, flatten, and session shutdown.
+- [ ] **T9 (Antigravity — `engine/`):** Build chronological replay engine combining `data/` -> `strategy/` -> `risk/` -> `execution/`, enforcing chronological 75%/25% split, fixed vs percentage mode comparison, and acceptance report metrics.
+
+> **Checkpoint B (Codex Adversarial Tests):** Write adversarial unit/integration tests in `tests/` covering incomplete fills, missing leg candles, daily target + guarded re-entry, profit-floor breach, cash/allowance rejection without lot resizing, and EOD exits.
+
+## Phase 4: Preliminary Validation & Acceptance
+- [ ] **T10 (Both):** Run in-sample (first 75% chronological) sanity validation, stress-test `2x` slippage, verify acceptance report, then run a single untouched out-of-sample evaluation on the final 25%.
