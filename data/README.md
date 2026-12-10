@@ -93,7 +93,8 @@ provenance and regression assertions for observed facts. Its discovery list is
 trimmed to the chosen CE/PE symbols; the full list had 564 option symbols. The
 local `data/sample.json` retains the complete sanitized download and shared-model
 snapshots but is ignored by Git to avoid duplicating fixtures on every run.
-T4 remains untouched.
+T3 evidence ends here. The separate [T4 guided scaffold](T4_GUIDE.md) is now
+available; its core functions remain user-owned TODOs and T4 is incomplete.
 
 ## Offline checks
 

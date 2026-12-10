@@ -1,0 +1,160 @@
+"""Load explicitly sourced historical metadata; never substitute current defaults."""
+
+from __future__ import annotations
+
+import csv
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+from data.storage import DataError, read_json
+from models import OptionContract, OptionType
+
+
+@dataclass(frozen=True)
+class ContractRecord:
+    """A sourced specification valid on [effective_date, valid_until).
+
+    An omitted upper bound means through contract expiry, never beyond it.
+    Source should identify a dated exchange circular/archive, not a current
+    symbol master presented as historical evidence.
+    """
+
+    contract: OptionContract
+    valid_until: date | None
+    source: str
+
+    def __post_init__(self) -> None:
+        if not self.source.strip():
+            raise DataError("Historical metadata needs provenance")
+        if self.valid_until is not None and self.valid_until <= self.contract.effective_date:
+            raise DataError("Metadata validity window must be positive")
+
+
+def load_contracts(path: Path) -> tuple[ContractRecord, ...]:
+    """Read CSV; preserve exact prices and all versions for the user-owned lookup.
+
+    Required columns: contract_id, underlying, expiry, strike, option_type,
+    lot_size, tick_size, effective_date, valid_until, source. Empty valid_until
+    is permitted. No lot size, tick size, expiry, or source is inferred.
+    """
+    required = {
+        "contract_id",
+        "underlying",
+        "expiry",
+        "strike",
+        "option_type",
+        "lot_size",
+        "tick_size",
+        "effective_date",
+        "valid_until",
+        "source",
+    }
+    try:
+        with path.open(newline="", encoding="utf-8") as stream:
+            reader = csv.DictReader(stream)
+            if reader.fieldnames is None or set(reader.fieldnames) != required:
+                raise DataError("Invalid historical metadata columns")
+            records = []
+            for row in reader:
+                if None in row or any(value is None for value in row.values()):
+                    raise DataError("Invalid historical metadata row")
+                contract = OptionContract(
+                    contract_id=row["contract_id"],
+                    underlying=row["underlying"],
+                    expiry=date.fromisoformat(row["expiry"]),
+                    strike=Decimal(row["strike"]),
+                    option_type=OptionType(row["option_type"]),
+                    lot_size=int(row["lot_size"]),
+                    tick_size=Decimal(row["tick_size"]),
+                    effective_date=date.fromisoformat(row["effective_date"]),
+                )
+                records.append(
+                    ContractRecord(
+                        contract=contract,
+                        valid_until=date.fromisoformat(row["valid_until"])
+                        if row["valid_until"]
+                        else None,
+                        source=row["source"],
+                    )
+                )
+            return tuple(records)
+    except (OSError, ValueError, TypeError, ArithmeticError):
+        raise DataError("Unable to load valid sourced contract metadata") from None
+
+
+def lookup_contract(
+    records: Sequence[ContractRecord], contract_id: str, on: date
+) -> OptionContract:
+    """Return exactly one applicable version; missing/ambiguous data raises DataError.
+
+    No latest-record fallback across gaps or future effective dates. Overlapping
+    versions (including duplicates) are ambiguous. Versions of an ID must agree
+    on identity: underlying, strike, expiry, and option type.
+    """
+    # TODO(user): Resolve historical contract specifications as of a date (SPEC.md §1, §4).
+    # Steps:
+    # 1. Collect versions of the requested contract ID; validate fixed identity.
+    # 2. Keep effective_date <= on, on < valid_until when present, on <= expiry.
+    # 3. Reject zero or multiple applicable versions, including duplicate rows.
+    # 4. Return the sole dated OptionContract with its exact lot/tick values.
+    # Hint (Python): list comprehensions and tuple comparisons avoid float conversions.
+    raise NotImplementedError("TODO(user): lookup_contract")
+
+
+@dataclass(frozen=True)
+class TradingCalendar:
+    """Explicit exchange dates within a known inclusive coverage interval.
+
+    Holidays are represented by absence, not weekday guesses. Expiries are
+    supplied explicitly, including exchange-rescheduled dates.
+    """
+
+    covered_from: date
+    covered_through: date
+    sessions: tuple[date, ...]
+    expiries: tuple[date, ...]
+    source: str
+
+    def __post_init__(self) -> None:
+        if self.covered_from > self.covered_through or not self.source.strip():
+            raise DataError("Calendar needs coverage and provenance")
+        for values in (self.sessions, self.expiries):
+            if values != tuple(sorted(set(values))):
+                raise DataError("Calendar dates must be unique and sorted")
+            if any(not self.covered_from <= day <= self.covered_through for day in values):
+                raise DataError("Calendar date outside declared coverage")
+        if not set(self.expiries) <= set(self.sessions):
+            raise DataError("Expiry must be a listed trading session")
+
+
+def load_calendar(path: Path) -> TradingCalendar:
+    """Load sourced JSON: coverage endpoints, sessions, expiries, and source."""
+    raw = read_json(path)
+    try:
+        return TradingCalendar(
+            covered_from=date.fromisoformat(raw["covered_from"]),
+            covered_through=date.fromisoformat(raw["covered_through"]),
+            sessions=tuple(date.fromisoformat(day) for day in raw["sessions"]),
+            expiries=tuple(date.fromisoformat(day) for day in raw["expiries"]),
+            source=raw["source"],
+        )
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise DataError("Unable to load valid sourced trading calendar") from None
+
+
+def sessions_between(calendar: TradingCalendar, start: date, end: date) -> tuple[date, ...]:
+    """Return explicit sessions in (start, end], for T6 expiry-session counting.
+
+    Reject reversed bounds or either endpoint outside known calendar coverage.
+    A holiday/weekend start is valid inside coverage. Same-day bounds yield ().
+    """
+    # TODO(user): Read real sessions from a bounded historical calendar (SPEC.md §1).
+    # Steps:
+    # 1. Validate ordered bounds and both endpoints against calendar coverage.
+    # 2. Select only listed sessions strictly after start and through end.
+    # 3. Return ordered dates without manufacturing weekday sessions.
+    # Hint (Python): chained comparisons express open/closed date bounds.
+    raise NotImplementedError("TODO(user): sessions_between")
