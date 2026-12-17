@@ -1,9 +1,33 @@
-# T4 guided implementation
+# T4 data pipeline
 
-T4 is scaffolded and **incomplete**. All edits are confined to `data/` and
-`tests/data/`; `TASKS.md` stays unchecked. The T3 code and evidence are unchanged.
-Tests for the functions below intentionally fail with `NotImplementedError`.
-They assert the eventual behavior; they are not skipped or marked xfail.
+T4 implements the offline data pipeline and resumable FYERS history downloader.
+Historical metadata and live coverage still depend on the data supplied.
+
+## Handoff to Antigravity
+
+The T4 implementation on `feat/t4-data-pipeline` is ready for review. The full
+T4 diff starts at the last pre-T4 commit, `69dd72e`. From the repository root,
+run `git diff 69dd72e -- data tests/data` to include both committed work and
+current local edits.
+
+- **Quota and resume.** Check that an expired-history attempt is persisted
+  before transport, failed requests consume the reserved allowance, and valid
+  completed chunks resume without another request. Cooperating processes
+  share one cache root per account.
+- **Dated metadata.** Check the exclusive end of each metadata record, rejection
+  of missing or ambiguous records, and session counting after the start date
+  through the end date using the supplied exchange calendar.
+- **Replay inputs.** Check exact timestamp joins on fixed option symbols,
+  missing option minutes as `None`, and five-minute spot bars emitted only when
+  all five constituent minutes exist and the bar closes by the requested cutoff.
+  The replay engine owns invalidating baskets that need missing prices.
+- **Verification.** All 171 tests passed, and Ruff passed within `data/` and
+  `tests/data/`. The 25 November 2026 FYERS capture from 09:15 through 09:45 IST
+  yielded 30 of 30 complete spot/CE/PE minutes. All six aggregated spot bars
+  matched FYERS, with zero incomplete spot groups or missing leg pairs.
+- **Open items.** A broader backtest needs verified historical lot sizes, tick
+  sizes, and an exchange calendar. The captured window is the only verified
+  common coverage.
 
 ## Preflight through T3
 
@@ -28,7 +52,7 @@ The offline preflight checks the existing captured evidence and local behavior.
 It does not reauthenticate, spend expired-history allowance, prove today's live
 API availability, or establish full advertised history coverage.
 
-## Fill these TODOs in order
+## Functions and focused tests
 
 | Order | Function | Targeted test file |
 | --- | --- | --- |
@@ -41,35 +65,21 @@ API availability, or establish full advertised history coverage.
 | 7 | `series.aggregate_spot_five_minutes` | `tests/data/test_t4_series.py` |
 | 8 | `quality.build_quality_report` | `tests/data/test_t4_quality.py` |
 
-Each function has its contract in the docstring, 3–5 pseudocode steps, and a
-Python hint. Use the **T4** series functions: the existing `sample_bars` routines
-remain T3 diagnostic code, not shortcuts around these learning exercises.
-Calendar eligibility/ATM selection remains T6; this layer provides dated
-contracts, actual session dates, and explicit expiry dates for that task.
+The T4 series functions are the pipeline entry points. Calendar eligibility and
+ATM selection belong to T6. T4 provides dated contracts, trading sessions, and
+explicit expiry dates.
 
-Run a single exercise by test name, for example:
-
-```sh
-.venv/bin/python3 -m pytest -q tests/data/test_t4_cache.py -k resume_decision
-.venv/bin/python3 -m pytest -q tests/data/test_t4_cache.py -k reservation
-.venv/bin/python3 -m pytest -q tests/data/test_t4_metadata.py
-.venv/bin/python3 -m pytest -q tests/data/test_t4_series.py
-.venv/bin/python3 -m pytest -q tests/data/test_t4_quality.py
-```
-
-After all exercises:
+Run the offline suite and scoped lint:
 
 ```sh
 .venv/bin/python3 -m pytest -q
 .venv/bin/ruff check data tests/data
 ```
 
-Scaffold validation: **171 tests collected; 106 passed and 65 failed**. All 65
-failures were verified to originate from the eight intended
-`NotImplementedError("TODO(user): ...")` blocks. The passing tests include all
-70 existing tests and 36 new plumbing/validation checks. Scoped Ruff passed.
+The offline tests cover all eight functions, plus cache I/O, quota handling
+across restarts, and comparison with the captured FYERS five-minute spot bars.
 
-## Completed plumbing and operational boundaries
+## Usage and operational boundaries
 
 - `storage.py`: atomic UTF-8 JSON, exact Decimal serialization, shared-model
   candle serialization, and an exclusive local process lock.
@@ -79,13 +89,15 @@ failures were verified to originate from the eight intended
   is an empty cached result; transport failures are never relabeled no-data.
 - `metadata.py`: strict CSV/JSON loaders with mandatory provenance and no
   historical lot/tick defaults. Test metadata and holidays are synthetic.
-- `quality.py`: JSON report serialization independent of metric calculation.
+- `series.py`: exact minute joins for fixed symbols and completed five-minute
+  spot OHLCV, with explicit missing data.
+- `quality.py`: coverage, missing-leg and duplicate diagnostics, and JSON reports.
 
-For local downloads after implementing the TODOs, choose a cache root such as
+For local downloads, choose a cache root such as
 `data/data_cache/fyers` (ignored by the existing `.gitignore`). Pass a
 `FyersClient(client_id, access_token, expired_budget=10)` and a `CacheStore(root)`
 to `HistoricalDownloader`. No credentials are needed for any tests. No live
-download or bulk job was started as part of this scaffold.
+download or bulk job was part of the offline validation.
 
 All cooperating processes for **one account must use one root**, including one
 quota ledger and lock. Before the first T4 run, seed the ledger's dated attempt
@@ -110,7 +122,6 @@ also fails closed; deleting it would lose quota evidence. Filesystem locks
 coordinate local processes only, not independent cloud machines.
 
 Historical lot/tick archives and a dated exchange calendar still need to be
-supplied from verified sources before a real backtest. The scaffold neither
-claims to have obtained those sources nor applies today's contract sizes to the
-past. Download chunks must stay within independently verified provider coverage;
+supplied from verified sources before a real backtest. The loaders require explicit
+historical records. Download chunks must stay within independently verified provider coverage;
 the existing 30-minute T3 sample is the only coverage evidence in this repository.

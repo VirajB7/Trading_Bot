@@ -8,9 +8,9 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
-from data.series import SessionWindow
-from data.storage import write_json
-from models import Candle
+from data.series import SessionWindow, _group_minutes, _labels, _ordered_windows, _scan_minutes
+from data.storage import DataError, write_json
+from models import Candle, Timeframe
 
 
 @dataclass(frozen=True)
@@ -70,15 +70,51 @@ def build_quality_report(
     DataError. Count out-of-window rows as unexpected rather than rejecting them.
     No forward-fill; no enclosing first/last range is asserted to be continuous.
     """
-    # TODO(user): Compute honest coverage and missing-data metrics (SPEC.md §4, §5).
-    # Steps:
-    # 1. Validate inputs/windows and build only the requested intraday minute grid.
-    # 2. Count raw duplicates/conflicts/unexpected labels for each frozen series.
-    # 3. Mark missing or conflicting labels unusable; derive per-series bounds/counts.
-    # 4. Intersect usable labels for common coverage and count missing leg pairs.
-    # 5. Count incomplete spot M5 groups; calculate a Decimal ratio with empty handling.
-    # Hint (Python): sets, intersections, and Decimal(integer) avoid inferred continuity.
-    raise NotImplementedError("TODO(user): build_quality_report")
+    if ce_symbol == pe_symbol:
+        raise DataError("CE and PE symbols must differ")
+    ordered = _ordered_windows(windows, five_minute_aligned=True)
+    expected = set(_labels(ordered, Timeframe.M1))
+    spot_quality, spot_labels = _measure_series(spot, spot_symbol, expected)
+    ce_quality, ce_labels = _measure_series(ce, ce_symbol, expected)
+    pe_quality, pe_labels = _measure_series(pe, pe_symbol, expected)
+    paired = ce_labels & pe_labels
+    complete = paired & spot_labels
+    incomplete_groups = sum(
+        any(label not in spot_labels for label in _group_minutes(start))
+        for start in _labels(ordered, Timeframe.M5)
+    )
+    return QualityReport(
+        expected_minutes=len(expected),
+        spot=spot_quality,
+        ce=ce_quality,
+        pe=pe_quality,
+        complete_minutes=len(complete),
+        missing_pair_minutes=len(expected) - len(paired),
+        complete_ratio=Decimal(len(complete)) / len(expected) if expected else Decimal(0),
+        first_complete=min(complete, default=None),
+        last_complete=max(complete, default=None),
+        incomplete_spot_groups=incomplete_groups,
+    )
+
+
+def _measure_series(
+    candles: Sequence[Candle], symbol: str, expected: set[datetime]
+) -> tuple[SeriesQuality, set[datetime]]:
+    index, conflicts = _scan_minutes(candles, symbol)
+    usable = (index.keys() & expected) - conflicts
+    last_label = max(usable, default=None)
+    return (
+        SeriesQuality(
+            observed_minutes=len(usable),
+            missing_minutes=len(expected) - len(usable),
+            duplicate_rows=len(candles) - len(index),
+            conflicting_timestamps=len(conflicts),
+            unexpected_minutes=len(index.keys() - expected),
+            first_label=min(usable, default=None),
+            last_close=index[last_label].close_time if last_label is not None else None,
+        ),
+        usable,
+    )
 
 
 def write_quality_report(path: Path, report: QualityReport) -> None:

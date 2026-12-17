@@ -1,4 +1,4 @@
-"""T4 resumable download shell; quota and checkpoint decisions belong to the user.
+"""Resumable historical downloads with a persistent expired-history quota.
 
 No network work runs on import. Inject the T3 read-only FyersClient or an offline
 fake. All cooperating clients for an account must share the same cache root.
@@ -118,20 +118,11 @@ def needs_download(state: DownloadState, request: DownloadRequest, *, cache_vali
     retried within quota. Completed-but-absent artifacts raise DataError for
     manual diagnosis, rather than silently spending another request.
     """
-    # TODO(user): Decide whether this request needs resuming (SPEC.md §4).
-    # Steps:
-    # 1. Look up this request's key in the completed checkpoint set.
-    # 2. Reject a completed checkpoint when its artifact is absent/invalid.
-    # 3. Skip valid completed work; otherwise request a fresh attempt.
     if request.key in state.completed:
         if cache_valid:
             return False
-        else:
-            raise DataError("Checkpoint without artifact")
+        raise DataError("Checkpoint without artifact")
     return True
-    # Hint (Python): set membership uses `in`; do not mutate state here.
-
-    # raise NotImplementedError("TODO(user): needs_download")
 
 
 def reserve_quota(state: DownloadState, request: DownloadRequest, now: datetime) -> None:
@@ -140,38 +131,23 @@ def reserve_quota(state: DownloadState, request: DownloadRequest, now: datetime)
     Naive clocks raise ValueError. Active history costs no expired allowance.
     The caller durably writes the updated state before making a network call.
     """
-    # TODO(user): Enforce the ten-per-IST-day expired request quota (SPEC.md §4).
-    # Steps:
-    # 1. Validate/normalize the clock; obtain its IST calendar date.
-    # 2. Leave active history's expired usage unchanged.
-    # 3. Read today's attempts; reject exhausted allowance with QuotaExceeded.
-    # 4. Increment today's usage without erasing any earlier date's attempts.
     current_date = ensure_ist(now).date().isoformat()
 
     if not request.expired:
         return
-    
-    attempts = state.expired_attempts.setdefault(current_date, 0)
+
+    attempts = state.expired_attempts.get(current_date, 0)
 
     if attempts >= EXPIRED_DAILY_LIMIT:
         raise QuotaExceeded(f"Expired history quota exceeded for {current_date}")
-    
+
     state.expired_attempts[current_date] = attempts + 1
-    # Hint (Python): ensure_ist(now).date().isoformat(), dict.get(key, 0).
-    # raise NotImplementedError("TODO(user): reserve_quota")
 
 
 def mark_complete(state: DownloadState, request: DownloadRequest) -> None:
     """Checkpoint a successfully persisted artifact, idempotently; never refund usage."""
-    # TODO(user): Record only successfully saved downloads (SPEC.md §4).
-    # Steps:
-    # 1. Obtain the exact symbol/range request key.
-    # 2. Add it to completed work; repeat completion must be harmless.
-    # 3. Preserve all attempt counters and unrelated checkpoints.
-    # Hint (Python): sets expose an add method.
     symbol_key = request.key
     state.completed.add(symbol_key)
-    # raise NotImplementedError("TODO(user): mark_complete")
 
 
 class CacheStore:
@@ -254,7 +230,7 @@ class CacheStore:
 
 
 class HistoricalDownloader:
-    """Non-core orchestration; user-owned functions gate every cache/API decision.
+    """Fetch one historical chunk under a durable quota and checkpoint ledger.
 
     Uses the T3 client's request pacing, safe errors, and 429 stop. No retry loop.
     The lock covers reservation, network I/O, artifact write, and checkpoint.

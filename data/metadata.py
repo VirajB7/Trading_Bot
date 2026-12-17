@@ -34,7 +34,7 @@ class ContractRecord:
 
 
 def load_contracts(path: Path) -> tuple[ContractRecord, ...]:
-    """Read CSV; preserve exact prices and all versions for the user-owned lookup.
+    """Read CSV; preserve exact prices and all versions for historical lookup.
 
     Required columns: contract_id, underlying, expiry, strike, option_type,
     lot_size, tick_size, effective_date, valid_until, source. Empty valid_until
@@ -94,14 +94,34 @@ def lookup_contract(
     versions (including duplicates) are ambiguous. Versions of an ID must agree
     on identity: underlying, strike, expiry, and option type.
     """
-    # TODO(user): Resolve historical contract specifications as of a date (SPEC.md §1, §4).
-    # Steps:
-    # 1. Collect versions of the requested contract ID; validate fixed identity.
-    # 2. Keep effective_date <= on, on < valid_until when present, on <= expiry.
-    # 3. Reject zero or multiple applicable versions, including duplicate rows.
-    # 4. Return the sole dated OptionContract with its exact lot/tick values.
-    # Hint (Python): list comprehensions and tuple comparisons avoid float conversions.
-    raise NotImplementedError("TODO(user): lookup_contract")
+    versions = [record for record in records if record.contract.contract_id == contract_id]
+
+    identities = set()
+    applicable: list[OptionContract] = []
+
+    for record in versions:
+        contract = record.contract
+        identities.add(
+            (
+                contract.underlying,
+                contract.strike,
+                contract.expiry,
+                contract.option_type,
+            )
+        )
+
+        if on < contract.effective_date or on > contract.expiry:
+            continue
+        if record.valid_until is not None and on >= record.valid_until:
+            continue
+        applicable.append(contract)
+
+    if len(identities) > 1:
+        raise DataError("Records disagree on contract identity")
+    if len(applicable) != 1:
+        raise DataError(f"Expected exactly one applicable version, found {len(applicable)}")
+
+    return applicable[0]
 
 
 @dataclass(frozen=True)
@@ -151,10 +171,8 @@ def sessions_between(calendar: TradingCalendar, start: date, end: date) -> tuple
     Reject reversed bounds or either endpoint outside known calendar coverage.
     A holiday/weekend start is valid inside coverage. Same-day bounds yield ().
     """
-    # TODO(user): Read real sessions from a bounded historical calendar (SPEC.md §1).
-    # Steps:
-    # 1. Validate ordered bounds and both endpoints against calendar coverage.
-    # 2. Select only listed sessions strictly after start and through end.
-    # 3. Return ordered dates without manufacturing weekday sessions.
-    # Hint (Python): chained comparisons express open/closed date bounds.
-    raise NotImplementedError("TODO(user): sessions_between")
+    if start > end:
+        raise DataError("Session range start is after its end")
+    if start < calendar.covered_from or end > calendar.covered_through:
+        raise DataError("Session range is outside calendar coverage")
+    return tuple(session for session in calendar.sessions if start < session <= end)

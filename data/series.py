@@ -1,13 +1,16 @@
-"""Production T4 series interfaces; T3 diagnostics stay unchanged."""
+"""Align fixed instrument series and aggregate completed spot candles."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, time
 
 from data.storage import DataError
-from models import Candle, SynchronizedMinuteBar, ensure_ist
+from models import Candle, SynchronizedMinuteBar, Timeframe, ensure_ist
+
+MINUTE = Timeframe.M1.delta
+FIVE_MINUTES = Timeframe.M5.delta
 
 
 @dataclass(frozen=True)
@@ -35,6 +38,61 @@ class SessionWindow:
         object.__setattr__(self, "end", end)
 
 
+def _ordered_windows(
+    windows: Sequence[SessionWindow], *, five_minute_aligned: bool = False
+) -> list[SessionWindow]:
+    ordered = sorted(windows, key=lambda window: window.start)
+    for previous, current in zip(ordered, ordered[1:], strict=False):
+        if current.start < previous.end:
+            raise DataError("Session windows overlap")
+    if five_minute_aligned and any(w.start.minute % 5 or w.end.minute % 5 for w in ordered):
+        raise DataError("Session window bounds must align with five-minute bars")
+    return ordered
+
+
+def _labels(windows: Sequence[SessionWindow], timeframe: Timeframe) -> Iterator[datetime]:
+    step = timeframe.delta
+    for window in windows:
+        label = window.start
+        while label < window.end:
+            yield label
+            label += step
+
+
+def _group_minutes(start: datetime) -> Iterator[datetime]:
+    return (start + offset * MINUTE for offset in range(Timeframe.M5.minutes))
+
+
+def _scan_minutes(
+    candles: Sequence[Candle], symbol: str
+) -> tuple[dict[datetime, Candle], set[datetime]]:
+    """Validate rows and retain the first candle and conflict labels for each timestamp."""
+    if not symbol.strip():
+        raise DataError("Expected symbol must be non-empty")
+    index: dict[datetime, Candle] = {}
+    conflicts: set[datetime] = set()
+    for candle in candles:
+        if candle.symbol != symbol or candle.timeframe is not Timeframe.M1:
+            raise DataError("Expected one-minute candles for the specified symbol")
+        label = candle.timestamp
+        if label.utcoffset() is None or label.second or label.microsecond:
+            raise DataError("Expected a timezone-aware minute label")
+        if index.setdefault(label, candle) != candle:
+            conflicts.add(label)
+    return index, conflicts
+
+
+def _index_minutes(
+    candles: Sequence[Candle], symbol: str, expected: set[datetime]
+) -> dict[datetime, Candle]:
+    index, conflicts = _scan_minutes(candles, symbol)
+    if conflicts:
+        raise DataError("Conflicting candles for the same minute")
+    if not index.keys() <= expected:
+        raise DataError("Candle lies outside the requested windows")
+    return index
+
+
 def synchronize_minutes(
     spot: Sequence[Candle],
     ce: Sequence[Candle],
@@ -52,14 +110,19 @@ def synchronize_minutes(
     and overlapping windows with DataError. Unsorted valid input is accepted.
     Empty windows+series yields []; input outside windows raises DataError.
     """
-    # TODO(user): Synchronize only actual fixed-contract prices (SPEC.md §4).
-    # Steps:
-    # 1. Sort/check windows and validate the three expected symbols.
-    # 2. Index each M1 series, checking symbols, alignment, bounds, and duplicates.
-    # 3. Iterate requested minutes separately inside each session window.
-    # 4. Build SynchronizedMinuteBar using exact matches or None for every series.
-    # Hint (Python): dict.get(timestamp) preserves gaps; timedelta advances minutes.
-    raise NotImplementedError("TODO(user): synchronize_minutes")
+    if ce_symbol == pe_symbol:
+        raise DataError("CE and PE symbols must differ")
+    labels = list(_labels(_ordered_windows(windows), Timeframe.M1))
+    expected = set(labels)
+    spot_index = _index_minutes(spot, spot_symbol, expected)
+    ce_index = _index_minutes(ce, ce_symbol, expected)
+    pe_index = _index_minutes(pe, pe_symbol, expected)
+    return [
+        SynchronizedMinuteBar(
+            label, spot_index.get(label), ce_index.get(label), pe_index.get(label)
+        )
+        for label in labels
+    ]
 
 
 @dataclass(frozen=True)
@@ -84,11 +147,31 @@ def aggregate_spot_five_minutes(
     groups are neither returned nor labeled missing. Never bridge sessions.
     Validation matches synchronization; windows must also have M5-aligned bounds.
     """
-    # TODO(user): Aggregate completed spot candles without lookahead (SPEC.md §2, §4).
-    # Steps:
-    # 1. Validate the aware cutoff, windows, fixed-symbol M1 inputs, and duplicates.
-    # 2. Enumerate five-minute groups separately inside each session window.
-    # 3. Ignore groups closing after as_of; report closed groups missing any minute.
-    # 4. Reduce each complete group to Decimal OHLC and summed volume, with M5 labels.
-    # Hint (Python): min/max/sum on Decimal preserve precision; compare close_time.
-    raise NotImplementedError("TODO(user): aggregate_spot_five_minutes")
+    try:
+        cutoff = ensure_ist(as_of, "as_of")
+    except ValueError as exc:
+        raise DataError(str(exc)) from exc
+    ordered = _ordered_windows(windows, five_minute_aligned=True)
+    index = _index_minutes(spot, symbol, set(_labels(ordered, Timeframe.M1)))
+    bars: list[Candle] = []
+    incomplete: list[datetime] = []
+    for start in _labels(ordered, Timeframe.M5):
+        if start + FIVE_MINUTES > cutoff:
+            break
+        group = [index[label] for label in _group_minutes(start) if label in index]
+        if len(group) < Timeframe.M5.minutes:
+            incomplete.append(start)
+            continue
+        bars.append(
+            Candle(
+                symbol=symbol,
+                timeframe=Timeframe.M5,
+                timestamp=start,
+                open=group[0].open,
+                high=max(bar.high for bar in group),
+                low=min(bar.low for bar in group),
+                close=group[-1].close,
+                volume=sum(bar.volume for bar in group),
+            )
+        )
+    return AggregationResult(tuple(bars), tuple(incomplete))

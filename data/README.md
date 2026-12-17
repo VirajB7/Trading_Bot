@@ -4,7 +4,7 @@ T3's authenticated sample was **verified on 10 December 2026**. See
 [T3_VERIFICATION.md](T3_VERIFICATION.md) for observed facts and limits. The tests
 include both explicitly synthetic protocol data and a sanitized actual FYERS
 capture at `tests/data/fixtures/fyers_20261125.json`. Full historical coverage and
-date-effective lot/tick metadata remain T4 work.
+historically sourced lot/tick records still need to be supplied to T4.
 
 ## Run
 
@@ -93,8 +93,8 @@ provenance and regression assertions for observed facts. Its discovery list is
 trimmed to the chosen CE/PE symbols; the full list had 564 option symbols. The
 local `data/sample.json` retains the complete sanitized download and shared-model
 snapshots but is ignored by Git to avoid duplicating fixtures on every run.
-T3 evidence ends here. The separate [T4 guided scaffold](T4_GUIDE.md) is now
-available; its core functions remain user-owned TODOs and T4 is incomplete.
+The separate [T4 data pipeline guide](T4_GUIDE.md) covers the resumable
+downloader, historical metadata, series alignment, aggregation, and reporting.
 
 ## Offline checks
 
