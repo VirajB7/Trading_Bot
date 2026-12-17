@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -13,7 +13,7 @@ from data.cache import HistoryAPI
 from data.fyers_sample import OPTION, SPOT
 from data.metadata import ContractRecord, TradingCalendar
 from data.storage import DataError, read_json, write_json
-from models import OptionContract, OptionType
+from models import IST, OptionContract, OptionType
 
 DAY = timedelta(days=1)
 MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
@@ -165,7 +165,10 @@ def discover_calendar(
         if not expiries:
             raise DataError("Empty offline expiry snapshot")
     else:
-        expiries = _expiry_dates(api, observed[0], through)
+        # FYERS rejects future range_to dates on this expired-only endpoint.
+        # Keep the full calendar projection separate from broker discovery.
+        last_expired = min(through, datetime.now(IST).date() - DAY)
+        expiries = _expiry_dates(api, observed[0], last_expired)
     trailing = [d for d in dates(end + DAY, through) if d.weekday() < 5 and d not in excluded]
     calendar = TradingCalendar(
         observed[0],
@@ -211,8 +214,14 @@ def discover_contracts(
                 raise DataError(f"Invalid FYERS contract discovery for {expiry}") from None
         if not isinstance(symbols, list) or not symbols:
             raise DataError(f"No listed NIFTY options for {expiry}")
+        # Monthly discovery may repeat identical IDs within the same expiry.
+        # Preserve distinct broker strings and reject conflicts across expiries.
+        listed = set()
         for symbol in symbols:
             strike, right = parse_symbol(symbol, expiry)
+            if symbol in listed:
+                continue
+            listed.add(symbol)
             if symbol in seen:
                 raise DataError(f"Duplicate FYERS option identifier for {expiry}")
             seen.add(symbol)

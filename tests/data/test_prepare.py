@@ -462,3 +462,20 @@ def test_missing_plan_after_failed_preparation(api, capsys):
     assert prepare.main(["fetch-options", "--dry-run"]) == 2
     assert "Option plan missing" in capsys.readouterr().err
     assert not api.calls
+
+
+def test_future_calendar_projection_stays_out_of_expired_lookup(api):
+    yesterday = datetime.now(IST).date() - DAY
+    api.expiries = [yesterday]
+    calendar = discover_calendar(api, [yesterday], yesterday, set())
+    assert api.operations("expiries")[0]["range_to"] == str(yesterday)
+    assert calendar.covered_through == yesterday + 21 * DAY
+    assert calendar.expiries == (yesterday,)
+
+
+def test_repeated_monthly_ids_are_one_listing_each(api):
+    calendar = TradingCalendar(DAYS[0], EXPIRY, (*DAYS, EXPIRY), (EXPIRY,), "test")
+    ids = symbols(EXPIRY)
+    write_json(ROOT / f"{EXPIRY}.json", ids + ids[:2])
+    rows = discover_contracts(api, calendar, DAYS[5], DEFAULT_RULES, ROOT)
+    assert [row.contract.contract_id for row in rows] == ids

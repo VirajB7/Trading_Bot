@@ -5,7 +5,14 @@
 Run from the repository root with `FYERS_CLIENT_ID` and `FYERS_ACCESS_TOKEN`
 in the environment or the local ignored `.env`. Environment values take
 precedence. The CLI reads simple `KEY=value` lines, with optional quotes and
-`export`. It never executes the file or writes credentials.
+`export`. Preparation never executes the file or writes credentials.
+
+To renew an expired token with the existing app ID, app secret and token
+entry in `.env`, run `.venv/bin/python3 -m data.login --update-env`. Sign in
+with FYERS, then paste the **entire redirected URL** into the hidden terminal
+prompt. The helper exchanges the temporary `auth_code` and updates the token
+entry. Pasting the code directly into `.env` causes HTTP 401. If the app uses
+a custom callback, pass the exact registered URL with `--redirect-uri`.
 
 ```sh
 .venv/bin/python3 -m data.prepare prepare
@@ -32,7 +39,8 @@ to pin the inputs. The printed replay dates and `holdout_start` also appear in
   window and retains all observed spot history. It partitions eligible dates
   with the engine's chronological 75%/25% split.
 - The calendar extends 21 days past the requested end for expiry counting.
-  Supply `--holidays PATH` with an array of ISO dates in JSON or one ISO date
+  Expiry discovery stops at yesterday IST or the calendar end, whichever
+  comes first. Supply `--holidays PATH` with an array of ISO dates in JSON or one ISO date
   per text line. Check the projected weekdays against the exchange calendar.
   A listed expiry missing from the session list stops preparation for review.
 - The CLI preserves exact listed IDs. Weekly and monthly NIFTY lots follow
