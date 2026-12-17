@@ -26,3 +26,14 @@ Track progress here. Always complete one task at a time, run tests, and commit b
 
 ## Phase 4: Preliminary Validation & Acceptance
 - [ ] **T10 (Both):** Run in-sample (first 75% chronological) sanity validation, stress-test `2x` slippage, verify acceptance report, then run a single untouched out-of-sample evaluation on the final 25%.
+
+  **T10 exit revision — Codex:** Use `strategy.exits.with_three_pm_exit(config)` for both baskets. Tested on the first 16 training sessions. The full replay and holdout remain pending. **Antigravity handoff:** Align the shared defaults in `models.py` and the old deadline expectations in engine/execution tests and docs. The 345-minute span from 09:15 through 15:00 keeps the required positive deadline beyond every eligible holding period.
+
+  ```diff
+  -    max_holding_minutes: int = 60
+  -    square_off_trigger_time: time = time(15, 14)
+  -    square_off_time: time = time(15, 15)
+  +    max_holding_minutes: int = 345
+  +    square_off_trigger_time: time = time(14, 59)
+  +    square_off_time: time = time(15, 0)
+  ```

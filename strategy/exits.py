@@ -1,6 +1,7 @@
 """Pure basket-level thresholds and exits. Daily latches belong to risk."""
 
-from datetime import datetime, timedelta
+from dataclasses import replace
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from models import (
@@ -14,6 +15,21 @@ from models import (
     require_decimal,
     require_positive_decimal,
 )
+
+
+def with_three_pm_exit(config: StrategyConfig) -> StrategyConfig:
+    """Keep both baskets eligible until a price/risk exit or the 15:00 IST fill.
+
+    The shared model requires a positive holding period. The entire interval
+    from the 09:15 open to 15:00 outlasts every possible entry-to-trigger span.
+    Apply before creating positions so their stored deadlines agree.
+    """
+    return replace(
+        config,
+        max_holding_minutes=345,
+        square_off_trigger_time=time(14, 59),
+        square_off_time=time(15, 0),
+    )
 
 
 def basket_limits(

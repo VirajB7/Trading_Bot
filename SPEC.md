@@ -90,8 +90,8 @@ post_target_profit_floor_inr = 1500
 allow_second_after_target = true
 
 max_baskets_per_day = 2
-max_holding_minutes = 60
-square_off_time = 15:15
+square_off_trigger_time = 14:59
+square_off_time = 15:00
 max_account_drawdown_pct = 0.05
 ```
 
@@ -107,7 +107,7 @@ Costs include brokerage, taxes, and modeled slippage, counted once.
 
 - **Fixed mode:** Exit at net basket P&L `≤ −R` or `≥ 2R`.
 - **Percentage mode:** Let `B = Q × (CE₀+PE₀)`. Exit at net P&L `≤ −0.10B` or `≥ 0.20B`.
-- Also exit after 60 minutes or at 15:15, whichever comes first.
+- For either basket, keep both legs open until a stop, target, or existing risk control triggers. Elapsed holding time alone never triggers an exit. Close any remaining position in full at 15:00 IST.
 - Close both legs together; no individual-leg stops or profit-taking.
 
 Daily P&L includes realized results and the open basket’s estimated net liquidation P&L.
@@ -152,7 +152,7 @@ Antigravity must reconcile actual fills. Any incomplete or mismatched entry trig
 - Signals use completed five-minute spot candles.
 - Monitor combined option P&L at synchronized one-minute closes.
 - Fill decisions at the following minute’s open, with a one-minute delay.
-- Initiate scheduled square-off at 15:14 for modeled execution at 15:15.
+- Initiate scheduled square-off at 14:59 for modeled execution at 15:00.
 - Apply adverse slippage per leg per fill: `max(one tick, 0.25% of premium)`; stress-test twice that allowance.
 - Missing leg prices invalidate the affected basket result; never forward-fill.
 - Never add independently observed CE and PE highs/lows to infer a basket target.

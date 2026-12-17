@@ -1,6 +1,7 @@
 """Pure liquidation checks against a reconciled, frozen two-leg position."""
 
-from datetime import date, datetime, timedelta
+from dataclasses import replace
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal as D
 
 import pytest
@@ -20,7 +21,7 @@ from models import (
     RiskMode,
     StrategyConfig,
 )
-from strategy.exits import evaluate_exit
+from strategy.exits import evaluate_exit, with_three_pm_exit
 
 
 def position(number, fill_time, risk, target):
@@ -156,3 +157,29 @@ def test_exit_priority_at_holding_deadline_before_eod(pnl, reason):
     now = FILL + timedelta(minutes=60)
     intent = evaluate_exit(pos, CFG, as_of=now, net_pnl_inr=pnl)
     assert (intent.reason, intent.decision_time) == (reason, now)
+
+
+@pytest.mark.parametrize(
+    "number,risk,target", [(BasketNumber.FIRST, 1500, 3000), (BasketNumber.SECOND, 750, 1500)]
+)
+def test_three_pm_exit_keeps_limits_after_one_hour(number, risk, target):
+    config = with_three_pm_exit(CFG)
+    pos = replace(
+        position(number, FILL, risk, target),
+        max_holding_deadline=FILL + timedelta(minutes=config.max_holding_minutes),
+    )
+    trigger = FILL.replace(hour=14, minute=59)
+    for now in (FILL + timedelta(hours=1), trigger - timedelta(minutes=1)):
+        assert evaluate_exit(pos, config, as_of=now, net_pnl_inr=D(0)) is None
+        for pnl, reason in (
+            (-risk, ExitReason.BASKET_STOP_LOSS),
+            (target, ExitReason.BASKET_TAKE_PROFIT),
+        ):
+            assert evaluate_exit(pos, config, as_of=now, net_pnl_inr=D(pnl)).reason is reason
+    exit_order = evaluate_exit(pos, config, as_of=trigger, net_pnl_inr=D(0))
+    assert exit_order.reason is ExitReason.EOD_SQUARE_OFF
+    assert (
+        (exit_order.decision_time + timedelta(minutes=1)).time()
+        == config.square_off_time
+        == time(15)
+    )
