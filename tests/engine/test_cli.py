@@ -6,7 +6,7 @@ import pytest
 
 from data.cache import CacheStore, DownloadRequest, DownloadState
 from data.storage import write_json
-from engine.cli import main
+from engine.cli import _cache_reader, main
 from engine.market import SPOT
 from tests.engine.test_replay import DAYS, at, candle
 
@@ -90,6 +90,26 @@ def test_explicit_oos_only_trades_holdout(cli, tmp_path):
     assert report["warmup_sessions"] == list(map(str, DAYS[:3]))
     assert report["trade_sessions"] == [str(DAYS[3])]
     assert report["curve"][0]["time"].startswith(str(DAYS[3]))
+
+
+def test_cache_reuses_chunks_across_replay_passes(tmp_path, monkeypatch):
+    requests = [DownloadRequest(SPOT, at(9, 15, d), at(15, 30, d), False) for d in DAYS]
+    index = tmp_path / "requests.json"
+    write_json(index, [req.record() for req in requests])
+    store = CacheStore(tmp_path / "cache")
+    store.save_state(DownloadState(completed={req.key for req in requests}))
+    loads = []
+
+    def load(self, req):
+        loads.append(req)
+        return [candle(req.symbol, req.start, 25000)]
+
+    monkeypatch.setattr(CacheStore, "load_artifact", load)
+    read = _cache_reader(store.root, index, None)
+    for _ in range(2):
+        for day in DAYS:
+            assert read(day, SPOT)[0].session_date == day
+    assert loads == requests
 
 
 def test_cross_boundary_artifact_rejected_before_it_is_read(cli, tmp_path, capsys):

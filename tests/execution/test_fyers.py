@@ -187,6 +187,12 @@ def test_partial_buy_cancel_then_flatten_and_lock(monkeypatch):
     [
         {"orderTag": "1:otherStream"},
         {"stream_id": "wrong"},
+        {"streamId": "wrong"},
+        {"parentId": "different"},
+        {"id": "order-1-leg1"},
+        {"orderValidity": "DAY"},
+        {"type": 2},
+        {"side": -1},
         {"qty": 75},
         {"filledQty": 75},
         {"remainingQuantity": 75},
@@ -204,6 +210,8 @@ def test_mismatch_cannot_be_booked(change):
     broker = executor(transport)
     result = enter(broker)
     assert result.shutdown_required and broker.state.session_locked
+    assert not result.fill.is_complete and not broker.state.closed_baskets
+    assert broker.risk.account.available_cash_inr == CONFIG.starting_capital_inr
     assert broker.state.baskets_entered == 0
     assert transport.net[CE] == transport.net.get(PE, 0) == 0
     assert transport.net["UNRELATED"] == 25
@@ -238,6 +246,58 @@ def test_recovery_errors_do_not_suppress_other_leg_or_shutdown(monkeypatch):
     assert "orders still pending" in result.recovery_errors
     assert f"still exposed to {CE}" in result.recovery_errors
     assert transport.net[PE] == 0
+
+
+def test_missing_child_report_with_partial_position_and_uncertain_flatten(monkeypatch):
+    monkeypatch.setattr("execution.fyers.sleep", lambda _: None)
+    transport = Broker()
+    transport.changes = {"leg2": {"status": 6, "filledQty": 37, "remainingQuantity": 113}}
+    # Only the CE appears in the order book. Positions reveal the partial PE.
+    transport.orderbook = lambda: {
+        "s": "ok",
+        "orderBook": [row for row in transport.orders if row.get("symbol") != PE],
+    }
+    flatten = transport.exit_positions
+
+    def lose_ack(data):
+        response = flatten(data)
+        if data["id"] == CE + "-INTRADAY":
+            raise TimeoutError
+        return response
+
+    transport.exit_positions = lose_ack
+    broker = executor(transport)
+    result = enter(broker)
+    assert result.shutdown_required and not result.fill.is_complete
+    assert result.recovery_errors == (f"exit failed for {CE}",)
+    assert broker.state.lock_reason is ShutdownReason.INCOMPLETE_FILL_RECONCILIATION
+    assert broker.state.open_basket is None and broker.state.baskets_entered == 0
+    assert enter(broker).rejection == "session_shutdown"
+    assert transport.calls[1:] == [
+        ("cancel", "order-1"),
+        ("flatten", CE + "-INTRADAY"),
+        ("flatten", PE + "-INTRADAY"),
+    ]
+    assert transport.net == {"UNRELATED": 25, CE: 0, PE: 0}
+
+
+def test_partial_exit_failed_recovery_preserves_last_complete_settlement():
+    transport = Broker()
+    broker = executor(transport)
+    assert enter(broker).fill.is_complete
+    position = broker.state.open_basket
+    cash = broker.risk.account.available_cash_inr
+    transport.changes = {"leg1": {"status": 1, "filledQty": 75, "remainingQuantity": 75}}
+    transport.fail_exit = True
+    result = broker.execute(EXIT, **PRICES, stream_id="close")
+    assert result.shutdown_required and result.closed is None
+    assert result.recovery_errors == (f"exit unconfirmed for {CE}", f"still exposed to {CE}")
+    assert broker.state.session_locked and broker.state.open_basket is position
+    assert not broker.state.closed_baskets and broker.state.realized_pnl_inr == 0
+    assert broker.risk.account.available_cash_inr == cash
+    assert broker.execute(EXIT, **PRICES, stream_id="retry").rejection == "session_shutdown"
+    assert transport.calls[2:] == [("flatten", CE + "-INTRADAY")]
+    assert transport.net == {"UNRELATED": 25, CE: 75, PE: 0}
 
 
 def test_failed_exit_closes_only_remaining_position_without_synthetic_settlement():
@@ -281,6 +341,33 @@ def test_sdk_wrapper_uses_json_numbers_without_mutating_decimal_payload():
     with pytest.raises(ValueError, match="unscoped"):
         sdk.exit_positions({})
     client.exit_positions.assert_not_called()
+
+
+def test_installed_sdk_accepts_native_multileg_signature_and_serializes_schema(tmp_path):
+    # FYERS is an optional dependency. Exercise its real data= call and JSON
+    # serialization with no credentials and a mock at the HTTP boundary.
+    pytest.importorskip("fyers_apiv3")
+    from fyers_apiv3.fyersModel import FyersModel
+
+    transport = Broker()
+    assert enter(executor(transport)).fill.is_complete
+    payload = transport.calls[0][1]
+    client = FyersModel(is_async=False, log_path=str(tmp_path))
+    post = Mock()
+    post.return_value.json.return_value = {"s": "ok", "id": "parent"}
+    client.service.session.post = post
+    sdk = FyersSDKTransport(client, {CE: "S1", PE: "S1"})
+    assert sdk.place_multileg_order(payload) == {"s": "ok", "id": "parent"}
+    post.assert_called_once()
+    assert post.call_args.args[0].endswith("/multileg/orders/sync")
+    body = json.loads(post.call_args.kwargs["data"], parse_float=D)
+    assert body == payload
+    assert body["orderType"] == "2L" and body["validity"] == "IOC"
+    assert set(body["legs"]) == {"leg1", "leg2"}
+    for leg in body["legs"].values():
+        assert set(leg) == {"symbol", "qty", "side", "type", "limitPrice"}
+        assert type(leg["qty"]) is int and leg["qty"] == 150
+        assert isinstance(leg["limitPrice"], D)
 
 
 def test_exchange_group_must_match_before_submission():

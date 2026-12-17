@@ -136,12 +136,14 @@ class RiskManager:
         *,
         as_of: datetime,
         open_net_pnl_inr: Decimal | None = None,
+        exit_pending: bool = False,
     ) -> ExitReason | None:
         """Enforce account and daily limits before evaluating basket-only exits.
 
         Available cash must reflect settled fills. While open, restore the
         entry debit before adding net P&L, which already includes both sides'
         costs. Realized results are already in cash. Never compound prior marks.
+        During Basket 1 exit transit, defer only the profit floor to settlement.
         """
         now = ensure_ist(as_of)
         if now.date() != state.session_date:
@@ -160,13 +162,19 @@ class RiskManager:
                 raise ValueError("Mark does not match open position time")
             unrealized = require_decimal(open_net_pnl_inr, "open_net_pnl_inr")
             equity = self.account.available_cash_inr + position.entry_cash_outflow_inr + unrealized
-        daily_event = self._daily_event(state, state.current_daily_pnl(unrealized))
+        daily_event = self._daily_event(
+            state,
+            state.current_daily_pnl(unrealized),
+            defer_floor=exit_pending and position is not None and state.baskets_entered == 1,
+        )
         self.account.equity_inr = equity
         if self._drawdown.check(now):
             return ExitReason.ACCOUNT_DRAWDOWN
         return daily_event
 
-    def _daily_event(self, state: DailySessionState, daily: Decimal) -> ExitReason | None:
+    def _daily_event(
+        self, state: DailySessionState, daily: Decimal, *, defer_floor: bool = False
+    ) -> ExitReason | None:
         """Latch daily limits even if the same mark also shuts down the account."""
         if state.session_locked:
             return {
@@ -179,7 +187,7 @@ class RiskManager:
             _lock(state, ShutdownReason.DAILY_LOSS_LIMIT)
             return ExitReason.DAILY_LOSS_LIMIT
         if state.daily_target_hit:
-            if daily <= config.post_target_profit_floor_inr:
+            if not defer_floor and daily <= config.post_target_profit_floor_inr:
                 _lock(state, ShutdownReason.POST_TARGET_PROFIT_FLOOR)
                 return ExitReason.POST_TARGET_PROFIT_FLOOR
         elif daily >= config.daily_profit_target_inr:

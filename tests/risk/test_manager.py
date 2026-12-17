@@ -114,6 +114,27 @@ def test_percentage_mode_reprices_instead_of_trusting_signal_or_tightening_stop(
     assert not check(stressed, DailySessionState(DAY), order, QUOTE).allowed
 
 
+def test_post_target_percentage_reentry_respects_cash_and_full_stop_to_the_tick(manager):
+    manager = RiskManager(replace(CONFIG, risk_mode=RiskMode.PREMIUM_PCT), manager.account)
+    state = after_first(2250, target=True)
+    order = replace(intent(B2), planned_risk_inr=D(750), planned_target_inr=D(1500))
+    quotes = {"ce_price": D("59.85"), "pe_price": D("39.90")}
+    exact = manager.check_entry(state, order, **quotes)
+    assert exact.allowed and exact.planned_risk_inr == state.remaining_risk_budget(CONFIG) == 750
+
+    # A single tick on just the put pushes the repriced stop over the protected budget.
+    higher = manager.check_entry(state, order, ce_price=quotes["ce_price"], pe_price=D("39.95"))
+    assert higher.rejection == "insufficient_risk_budget"
+    assert (higher.planned_risk_inr, higher.planned_target_inr) == (D("750.375"), D("1500.75"))
+    cash = exact.required_cash_inr - D("0.01")
+    manager.account.available_cash_inr = cash
+    short = manager.check_entry(state, order, **quotes)
+    assert short.rejection == "insufficient_cash"
+    assert short.required_cash_inr == exact.required_cash_inr
+    assert manager.account.available_cash_inr == cash and state == after_first(2250, target=True)
+    assert (order.lots, order.quantity_per_leg, order.planned_risk_inr) == (1, 75, 750)
+
+
 def test_sequence_cooldown_and_day_boundaries(manager):
     state = DailySessionState(DAY)
     assert not check(manager, state, intent(B2)).allowed
@@ -201,6 +222,20 @@ def test_profit_floor_after_target_including_gap(manager, mark):
     assert state.session_locked and state.lock_reason is ShutdownReason.POST_TARGET_PROFIT_FLOOR
     settle(manager, state, D(-1000), SECOND + 4 * MINUTE)
     assert state.remaining_risk_budget(CONFIG) == 0
+
+
+def test_first_exit_floor_equality_is_deferred_only_until_settlement(manager):
+    state = DailySessionState(DAY)
+    enter(manager, state)
+    target = FIRST + 2 * MINUTE
+    assert manager.monitor(state, as_of=target, open_net_pnl_inr=D(3000)) is (
+        ExitReason.DAILY_PROFIT_TARGET
+    )
+    when = target + MINUTE
+    assert manager.monitor(state, as_of=when, open_net_pnl_inr=D(1500), exit_pending=True) is None
+    assert manager.account.equity_inr == 101500 and not state.session_locked
+    assert settle(manager, state, D(1500), when) is ExitReason.POST_TARGET_PROFIT_FLOOR
+    assert state.session_locked and state.remaining_risk_budget(CONFIG) == 0
 
 
 def test_floor_applies_to_actual_fill_below_target_before_reentry(manager):

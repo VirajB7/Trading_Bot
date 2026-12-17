@@ -187,6 +187,84 @@ def test_target_reentry_new_atm_floor_and_report(rows, tmp_path):
     assert max(D(p["drawdown_pct"]) for p in report["curve"]) == metrics.max_drawdown_pct
 
 
+def test_first_target_in_transit_dip_does_not_block_guarded_reentry(rows):
+    pair(rows, 25000, at(9, 36), [(50, 61), (61, 55), (59, 40)])
+    pair(rows, 25100, at(10, 1), [50, 63, 63, 63])
+    result = replay(rows)
+    (state,) = result.sessions
+    target, dip, fill = [m for m in result.marks if m.number is BasketNumber.FIRST]
+    assert target.when == at(9, 37) and target.pnl >= 3000
+    assert dip.when == fill.when == target.when + MINUTE
+    assert not dip.settled and 0 < dip.pnl <= 1500
+    assert fill.settled and 2250 <= fill.pnl < 3000
+    assert state.daily_target_hit and not state.session_locked
+    first, second = result.baskets
+    assert first.exit_reason is ExitReason.DAILY_PROFIT_TARGET
+    assert first.exit_decision_time == target.when and first.exit_fill.fill_time == fill.when
+    assert first.exit_fill.ce_fill.reference_price == first.exit_fill.pe_fill.reference_price == 59
+    assert second.position.entry_decision_time == at(10, 0)
+    assert second.position.lots == 1 and second.position.planned_risk_inr == 750
+    assert second.exit_reason is ExitReason.BASKET_TAKE_PROFIT
+    assert result.metrics().profit_floor_breaches == 0
+
+
+@pytest.mark.parametrize(
+    "capital, dip, lock, shutdown",
+    [
+        (100000, 45, ShutdownReason.DAILY_LOSS_LIMIT, False),
+        (30000, 54, None, True),
+    ],
+)
+def test_first_exit_in_transit_still_monitors_loss_and_drawdown(rows, capital, dip, lock, shutdown):
+    pair(rows, 25000, at(9, 36), [(50, 61), dip, 61])
+    pair(rows, 25100, at(10, 1), [50, 63, 63, 63])
+    result = replay(rows, replace(CONFIG, starting_capital_inr=D(capital)))
+    (state,) = result.sessions
+    (trade,) = result.baskets
+    assert trade.exit_reason is ExitReason.DAILY_PROFIT_TARGET and trade.net_pnl_inr >= 3000
+    assert state.lock_reason is lock
+    assert result.account.account_shutdown is shutdown
+    if shutdown:
+        assert result.account.shutdown_at == at(9, 38)
+        assert result.account.shutdown_reason is ShutdownReason.ACCOUNT_DRAWDOWN
+
+
+def test_missing_leg_in_first_target_transit_invalidates_even_if_fill_exists(rows):
+    pair(rows, 25000, at(9, 36), [(50, 61), 61, 61])
+    rows[DAY, "25000CE"].pop(1)
+    result = replay(rows)
+    (trade,) = result.baskets
+    assert trade.exit_reason is ExitReason.MISSING_DATA_INVALIDATION
+    assert not trade.data_valid and trade.exit_fill is None
+    assert result.sessions[0].daily_target_hit and result.sessions[0].session_locked
+    assert result.account.available_cash_inr == CONFIG.starting_capital_inr
+    assert result.metrics().profit_floor_breaches == 0
+
+
+def test_first_target_settlement_below_floor_locks_and_counts_breach(rows):
+    pair(rows, 25000, at(9, 36), [(50, 61), 61, 55])
+    result = replay(rows)
+    (trade,) = result.baskets
+    assert trade.exit_reason is ExitReason.DAILY_PROFIT_TARGET
+    assert 0 < trade.net_pnl_inr < 1500
+    assert result.sessions[0].lock_reason is ShutdownReason.POST_TARGET_PROFIT_FLOOR
+    assert result.metrics(BasketNumber.FIRST).profit_floor_breaches == 1
+
+
+def test_second_exit_in_transit_still_latches_floor_despite_recovery(rows):
+    pair(rows, 25000, at(9, 36), [(50, 62), 62, 62])
+    pair(rows, 25100, at(10, 1), [50, 44, 36, 50])
+    result = replay(rows)
+    first, second = result.baskets
+    assert second.exit_reason is ExitReason.BASKET_STOP_LOSS
+    assert second.exit_decision_time == at(10, 3)
+    stop, dip, fill = result.marks[-3:]
+    assert first.net_pnl_inr + stop.pnl > 1500 >= first.net_pnl_inr + dip.pnl
+    assert fill.settled and first.net_pnl_inr + fill.pnl > 1500
+    assert result.sessions[0].lock_reason is ShutdownReason.POST_TARGET_PROFIT_FLOOR
+    assert result.metrics().profit_floor_breaches == 0  # Only realized shortfalls count.
+
+
 def test_target_gap_blocks_second_without_resizing(rows):
     pair(rows, 25000, at(9, 36), [(50, 61), 61, 58])
     pair(rows, 25100, at(10, 1), [50, 50, 50])
@@ -209,12 +287,26 @@ def test_drawdown_precedes_daily_loss_and_persists(rows):
     assert result.metrics().max_drawdown_pct >= 5
 
 
+@pytest.mark.parametrize("symbol", ["25000CE", "25000PE"])
+@pytest.mark.parametrize("missing", [at(9, 34), at(9, 36)])
+def test_one_missing_entry_leg_cannot_use_adjacent_quotes(rows, symbol, missing):
+    pair(rows, 25000, at(9, 33), [40] * 6)
+    rows[DAY, symbol] = [b for b in rows[DAY, symbol] if b.timestamp != missing]
+    result = replay(rows, replace(CONFIG, risk_mode=RiskMode.PREMIUM_PCT))
+    (skip,) = result.skipped
+    assert skip.stage == ("signal" if missing == at(9, 34) else "fill")
+    assert skip.reason == "missing_leg_data" and skip.lots == 2
+    assert not result.baskets and result.sessions[0].baskets_entered == 0
+    assert result.account.available_cash_inr == CONFIG.starting_capital_inr
+
+
+@pytest.mark.parametrize("symbol", ["25000CE", "25000PE"])
 @pytest.mark.parametrize("missing", [None, at(15, 13), at(15, 14), at(15, 15), at(10, 0)])
-def test_eod_with_truncated_spot_and_missing_frozen_leg(rows, missing):
+def test_eod_with_truncated_spot_and_missing_frozen_leg(rows, symbol, missing):
     rows[DAY, SPOT] = rows[DAY, SPOT][:20]
     pair(rows, 25000, at(9, 36), [50] * 339 + [(51, 36)])
     if missing:
-        rows[DAY, "25000PE"] = [b for b in rows[DAY, "25000PE"] if b.timestamp != missing]
+        rows[DAY, symbol] = [b for b in rows[DAY, symbol] if b.timestamp != missing]
     result = replay(rows, replace(CONFIG, max_holding_minutes=400))
     (trade,) = result.baskets
     assert result.sessions[0].open_basket is None
@@ -229,6 +321,8 @@ def test_eod_with_truncated_spot_and_missing_frozen_leg(rows, missing):
         assert trade.exit_decision_time == at(15, 14)
         assert trade.exit_fill.fill_time == at(15, 15)
         assert trade.exit_fill.ce_fill.reference_price == 51
+        assert trade.exit_fill.pe_fill.reference_price == 51
+        assert trade.exit_fill.ce_fill.quantity == trade.exit_fill.pe_fill.quantity == 150
 
 
 @pytest.mark.parametrize(

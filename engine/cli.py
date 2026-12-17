@@ -36,7 +36,7 @@ def _cache_reader(
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise DataError("Expected a JSON array of T4 DownloadRequest records") from exc
 
-    @lru_cache(maxsize=8)
+    @lru_cache(maxsize=256)
     def chunk(req: DownloadRequest) -> dict[date, list[Candle]]:
         if holdout and req.end > datetime.combine(holdout, time(9, 15), IST):
             raise DataError(f"Cache chunk spans the holdout boundary at {holdout}: {req.symbol}")

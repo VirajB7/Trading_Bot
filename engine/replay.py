@@ -113,6 +113,8 @@ class _Replay:
         state: DailySessionState,
         position: OpenBasketPosition,
         now: datetime,
+        *,
+        exit_pending: bool,
     ) -> ExitIntent | None:
         bar = market.minute(
             position.ce_contract.contract_id, position.pe_contract.contract_id, now - MINUTE
@@ -120,7 +122,9 @@ class _Replay:
         pnl = estimate_net_liquidation_pnl(position, bar, self.config, as_of=now)
         if pnl is not None:
             self.marks.append(Mark(now, position.basket_number, pnl))
-            reason = self.risk.monitor(state, as_of=now, open_net_pnl_inr=pnl)
+            reason = self.risk.monitor(
+                state, as_of=now, open_net_pnl_inr=pnl, exit_pending=exit_pending
+            )
             if reason is not None:
                 return ExitIntent(
                     position.basket_id,
@@ -187,7 +191,13 @@ class _Replay:
                 isinstance(pending, ExitIntent)
                 and pending.reason is ExitReason.MISSING_DATA_INVALIDATION
             ):
-                decision = self._mark(market, state, state.open_basket, now)
+                decision = self._mark(
+                    market,
+                    state,
+                    state.open_basket,
+                    now,
+                    exit_pending=isinstance(pending, ExitIntent),
+                )
             elif (
                 pending is None
                 and bar is not None
