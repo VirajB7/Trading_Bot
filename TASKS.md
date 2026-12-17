@@ -37,3 +37,5 @@ Track progress here. Always complete one task at a time, run tests, and commit b
   +    square_off_trigger_time: time = time(14, 59)
   +    square_off_time: time = time(15, 0)
   ```
+
+- [x] **T10 research note (Codex):** Saved the [near-ATM straddle experiment](strategy/experiments/near_atm_straddle.md) and reproduced the training spot counts. Option replay remains pending.
