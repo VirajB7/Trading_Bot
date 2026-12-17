@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import io
 import json
+import ssl
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -19,6 +20,7 @@ from data.fyers_sample import (
     FyersHTTPError,
     _data_path,
     _NoRedirect,
+    _tls_context,
     collect_sample,
     main,
     sanitize_response,
@@ -488,3 +490,32 @@ def test_ambiguous_expiry_encoding_cannot_form_one_pair(fixture):
     symbols += ["NSE:NIFTY26DEC26000CE", "NSE:NIFTY26DEC26000PE"]
     with pytest.raises(SampleError, match="Ambiguous expiry"):
         select_pair(symbols, Decimal("26000"))
+
+
+@pytest.mark.parametrize("custom", [None, "SSL_CERT_FILE", "SSL_CERT_DIR"])
+def test_macos_missing_ca_fallback_respects_custom_trust(monkeypatch, custom):
+    ctx = Mock()
+    ctx.cert_store_stats.return_value = {"x509_ca": 0}
+    monkeypatch.setattr("data.fyers_sample.sys.platform", "darwin")
+    monkeypatch.setattr(ssl, "create_default_context", lambda: ctx)
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: Mock(cafile=None, capath=None))
+    monkeypatch.setattr(Path, "is_file", lambda path: str(path) == "/etc/ssl/cert.pem")
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    if custom:
+        monkeypatch.setenv(custom, "/custom")
+    assert _tls_context() is ctx
+    if custom:
+        ctx.load_verify_locations.assert_not_called()
+    else:
+        ctx.load_verify_locations.assert_called_once_with(cafile="/etc/ssl/cert.pem")
+
+
+def test_tls_failure_is_specific_and_sanitized():
+    client = FyersClient("app-100", "SECRET", expired_budget=0)
+    client._opener = Mock()
+    client._opener.open.side_effect = URLError(ssl.SSLCertVerificationError("SECRET"))
+    with pytest.raises(SampleError, match="TLS certificate verification") as caught:
+        client.get("history", {})
+    assert "SECRET" not in str(caught.value)
+    assert client._opener.open.call_count == 1

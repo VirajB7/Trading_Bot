@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import re
+import ssl
 import sys
 from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta
@@ -18,7 +19,7 @@ from pathlib import Path
 from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from data.sample_bars import (
     SampleError,
@@ -72,9 +73,28 @@ class FyersHTTPError(SampleError):
         detail = f"FYERS HTTP {status} during {operation}"
         if code is not None:
             detail += f"; provider code {code}"
+        if status == 401:
+            detail += "; renew FYERS_ACCESS_TOKEN and check FYERS_CLIENT_ID"
         if retry_after is not None:
             detail += f"; Retry-After {retry_after}s"
         super().__init__(detail + "; stopped without retry")
+
+
+def _tls_context() -> ssl.SSLContext:
+    """Use macOS roots when framework Python has no configured CA locations."""
+    context = ssl.create_default_context()
+    paths = ssl.get_default_verify_paths()
+    if (
+        sys.platform == "darwin"
+        and not paths.cafile
+        and not paths.capath
+        and "SSL_CERT_FILE" not in os.environ
+        and "SSL_CERT_DIR" not in os.environ
+        and not context.cert_store_stats()["x509_ca"]
+        and Path("/etc/ssl/cert.pem").is_file()
+    ):
+        context.load_verify_locations(cafile="/etc/ssl/cert.pem")
+    return context
 
 
 class FyersClient:
@@ -86,7 +106,7 @@ class FyersClient:
         if not 0 <= expired_budget <= 10:
             raise SampleError("Expired request budget must be between 0 and 10")
         self._authorization = f"{client_id.strip()}:{access_token.strip()}"
-        self._opener = build_opener(_NoRedirect())
+        self._opener = build_opener(_NoRedirect(), HTTPSHandler(context=_tls_context()))
         self._budget = expired_budget
         self.expired_requests = 0
         self._next_request_at = 0.0
@@ -136,7 +156,12 @@ class FyersClient:
                 exc.close()
             self._rate_limited = exc.code == 429
             raise FyersHTTPError(exc.code, operation, code, retry_after) from None
-        except (URLError, OSError, TimeoutError):
+        except OSError as exc:
+            reason = exc.reason if isinstance(exc, URLError) else exc
+            if isinstance(reason, ssl.SSLCertVerificationError):
+                raise SampleError(
+                    "FYERS TLS certificate verification failed; check Python's trusted CA bundle"
+                ) from None
             raise SampleError("FYERS connection failed; stopped without retry") from None
         except (ValueError, UnicodeError):
             raise SampleError("FYERS returned invalid JSON") from None

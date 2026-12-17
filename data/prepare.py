@@ -168,6 +168,10 @@ def _request(row: dict) -> DownloadRequest:
 
 def _read_plan(path: Path) -> tuple[list[DownloadRequest], dict[DownloadRequest, str]]:
     """Reject malformed, mixed-window or overlapping requests before reserving quota."""
+    if not path.is_file():
+        raise DataError(
+            "Option plan missing. Finish 'python3 -m data.prepare prepare' or check --plan"
+        )
     plan = read_json(path)
     try:
         boundary = datetime.combine(date.fromisoformat(plan["holdout_start"]), OPEN, IST)

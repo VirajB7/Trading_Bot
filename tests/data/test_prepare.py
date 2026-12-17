@@ -456,3 +456,9 @@ def test_missing_artifact_does_not_spend_another_request(prepared, capsys):
     assert prepare.main(["fetch-options"]) == 2
     assert "artifact" in capsys.readouterr().err
     assert len(prepared.operations("expired_history")) == 1
+
+
+def test_missing_plan_after_failed_preparation(api, capsys):
+    assert prepare.main(["fetch-options", "--dry-run"]) == 2
+    assert "Option plan missing" in capsys.readouterr().err
+    assert not api.calls
