@@ -19,7 +19,7 @@ Track progress here. Always complete one task at a time, run tests, and commit b
 
 ## Phase 3: Risk, Execution & Replay Engine (Antigravity)
 - [x] **T7 (Antigravity — `risk/`):** Implement date-effective FYERS fee/tax calculator (`₹20/executed leg`, STT, exchange, GST, stamp, SEBI), adverse slippage model (`max(1 tick, 0.25%)` + 2x stress mode), cash check, daily P&L / target (`+₹3,000`) / profit-floor (`+₹1,500`) / loss-limit (`-₹1,500`) state machine, and 5% persistent drawdown shutdown.
-- [ ] **T8 (Antigravity — `execution/`):** Implement simulated 1m-delay backtest executor (and 15:14 trigger -> 15:15 square-off) plus FYERS `place_multileg_order` live/paper adapter with incomplete/mismatched fill cancellation, flatten, and session shutdown.
+- [x] **T8 (Antigravity — `execution/`):** Implement simulated 1m-delay backtest executor (and 15:14 trigger -> 15:15 square-off) plus FYERS `place_multileg_order` live/paper adapter with incomplete/mismatched fill cancellation, flatten, and session shutdown.
 - [ ] **T9 (Antigravity — `engine/`):** Build chronological replay engine combining `data/` -> `strategy/` -> `risk/` -> `execution/`, enforcing chronological 75%/25% split, fixed vs percentage mode comparison, and acceptance report metrics.
 
 > **Checkpoint B (Codex Adversarial Tests):** Write adversarial unit/integration tests in `tests/` covering incomplete fills, missing leg candles, daily target + guarded re-entry, profit-floor breach, cash/allowance rejection without lot resizing, and EOD exits.
