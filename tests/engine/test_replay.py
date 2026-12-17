@@ -1,0 +1,310 @@
+"""Synthetic M1 streams through real T4–T8 components, including the full warmup."""
+
+import json
+import re
+from dataclasses import replace
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal as D
+
+import pytest
+
+from data.metadata import ContractRecord, TradingCalendar
+from data.series import MINUTE
+from data.storage import DataError
+from engine import ReplayData, compare_risk_modes, run_replay, split_sessions
+from engine.market import SPOT
+from models import (
+    IST,
+    BasketNumber,
+    Candle,
+    ExitReason,
+    OptionContract,
+    OptionType,
+    RiskMode,
+    ShutdownReason,
+    StrategyConfig,
+    Timeframe,
+)
+
+DAYS = tuple(date(2025, 3, 3) + timedelta(days=i) for i in (0, 1, 2, 3, 4, 7, 8, 9, 10))
+WARM = DAYS[:4]
+DAY = DAYS[4]
+CALENDAR = TradingCalendar(DAYS[0], DAYS[-1], DAYS, (DAYS[-1],), "synthetic")
+CONFIG = StrategyConfig(D(100000))
+RECORDS = tuple(
+    ContractRecord(
+        OptionContract(
+            f"{strike}{right.value}", "NIFTY", DAYS[-1], D(strike), right, 75, D("0.05"), DAYS[0]
+        ),
+        None,
+        "synthetic",
+    )
+    for strike in (25000, 25100)
+    for right in OptionType
+)
+
+
+def at(hour, minute, day=DAY):
+    return datetime.combine(day, time(hour, minute), IST)
+
+
+def candle(symbol, when, price, close=None):
+    price = D(price)
+    close = D(close) if close is not None else price
+    # Unrelated extremes would trigger false exits if marks used intrabar ranges.
+    spread = 1 if symbol == SPOT else 20
+    return Candle(
+        symbol,
+        Timeframe.M1,
+        when,
+        price,
+        max(price, close) + spread,
+        min(price, close) - spread,
+        close,
+    )
+
+
+def spot(day):
+    for minute in range(375):
+        i = minute // 5
+        if day in WARM:
+            n = 75 * WARM.index(day) + i
+            price = 24700 + n + 2 * (n % 2)
+        else:
+            price = [25002, 25003, 25004][i] if i < 3 else (25020 if i < 8 else 25100)
+        yield candle(SPOT, at(9, 15, day) + minute * MINUTE, price)
+
+
+@pytest.fixture
+def rows():
+    return {(day, SPOT): list(spot(day)) for day in DAYS}
+
+
+def pair(rows, strike, start, prices):
+    for right in OptionType:
+        symbol = f"{strike}{right.value}"
+        rows[start.date(), symbol] = [
+            candle(symbol, start + i * MINUTE, *p)
+            if isinstance(p, tuple)
+            else candle(symbol, start + i * MINUTE, p)
+            for i, p in enumerate(prices)
+            if p is not None
+        ]
+
+
+def source(rows):
+    return ReplayData(CALENDAR, RECORDS, lambda d, s: rows.get((d, s), ()))
+
+
+def replay(rows, config=CONFIG, days=(DAY,)):
+    return run_replay(source(rows), config, trade_sessions=days, warmup_sessions=WARM)
+
+
+def test_chronological_split_and_strict_warmup(rows):
+    train, test = split_sessions(DAYS[:8][::-1])
+    assert train == DAYS[:6] and test == DAYS[6:8]
+    assert split_sessions(DAYS).out_of_sample == DAYS[6:]
+    with pytest.raises(ValueError):
+        split_sessions([DAY, DAY])
+    reads = []
+
+    def load(day, symbol):
+        assert day in train and (day not in WARM or symbol == SPOT)
+        reads.append(day)
+        return rows.get((day, symbol), ())
+
+    data = ReplayData(CALENDAR, RECORDS, load)
+    result = run_replay(data, CONFIG, trade_sessions=train[4:], warmup_sessions=WARM)
+    assert result.trade_sessions == train[4:] and set(reads) == set(train)
+    assert result.sessions[0].opening_range.frozen_at == at(9, 30)
+    assert result.sessions[0].opening_range.high == 25005
+    assert run_replay(data, CONFIG, trade_sessions=[DAY]).skipped == ()  # cold
+    for wrong in ([DAY], [DAYS[5]], WARM[::-1], WARM * 2):
+        with pytest.raises(ValueError, match="strictly"):
+            run_replay(data, CONFIG, trade_sessions=[DAY], warmup_sessions=wrong)
+
+
+def test_daily_stop_stays_latched_across_recovery_and_resets_next_session(rows):
+    rows[DAYS[5], SPOT] = [candle(SPOT, b.timestamp, b.close + 100) for b in spot(DAYS[5])]
+    for day, strike in ((DAY, 25000), (DAYS[5], 25100)):
+        pair(rows, strike, at(9, 35, day), [90, (50, 44), 52, (51, 80)])
+    pair(rows, 25100, at(10, 1), [50, 50, 50])
+    result = replay(rows, days=(DAY, DAYS[5]))
+    for state in result.sessions:
+        assert state.lock_reason is ShutdownReason.DAILY_LOSS_LIMIT
+        assert state.baskets_entered == 1 and state.open_basket is None
+        (trade,) = state.closed_baskets
+        assert trade.exit_reason is ExitReason.DAILY_LOSS_LIMIT
+        assert trade.net_pnl_inr > 0
+    trade = result.baskets[0]
+    assert trade.position.entry_decision_time == at(9, 35)
+    assert trade.position.entry_fill_time == at(9, 36)
+    assert trade.position.entry_fill.ce_fill.reference_price == 50
+    assert trade.exit_decision_time == at(9, 37)
+    assert trade.exit_fill.fill_time == at(9, 38)
+    assert trade.exit_fill.pe_fill.reference_price == 51
+    assert result.metrics().max_drawdown_inr > 1500
+    assert result.metrics().max_drawdown_pct > D("1.5")
+    assert not result.account.account_shutdown
+
+
+def test_target_reentry_new_atm_floor_and_report(rows, tmp_path):
+    pair(rows, 25000, at(9, 36), [(50, 62), 62, 62])
+    pair(rows, 25100, at(10, 1), [50, 38, 38, 38])
+    result = replay(rows)
+    (state,) = result.sessions
+    first, second = result.baskets
+    assert state.session_locked and state.daily_target_hit
+    assert state.lock_reason is ShutdownReason.POST_TARGET_PROFIT_FLOOR
+    assert first.exit_reason is ExitReason.DAILY_PROFIT_TARGET
+    assert first.net_pnl_inr >= 3000
+    assert first.position.ce_contract.strike == 25000 and first.position.lots == 2
+    assert second.position.ce_contract.strike == 25100 and second.position.lots == 1
+    assert (
+        second.position.entry_decision_time == at(10, 0) >= first.exit_fill.fill_time + 15 * MINUTE
+    )
+    assert second.position.planned_risk_inr == 750 and second.position.planned_target_inr == 1500
+    assert second.exit_reason is ExitReason.POST_TARGET_PROFIT_FLOOR
+    first_mark = next(m for m in result.marks if m.number is BasketNumber.SECOND)
+    assert first.net_pnl_inr + first_mark.pnl > 3000  # target already consumed
+    assert second.exit_decision_time == at(10, 3)
+    assert state.realized_pnl_inr < 1500
+    metrics = result.metrics()
+    assert metrics.trades == 2 and metrics.win_rate_pct == 50
+    assert metrics.profit_factor == first.net_pnl_inr / -second.net_pnl_inr
+    assert metrics.expectancy == state.realized_pnl_inr / 2
+    assert metrics.profit_floor_breaches == 1
+    assert result.metrics(BasketNumber.FIRST).net_pnl == first.net_pnl_inr
+    assert result.metrics(BasketNumber.SECOND).net_pnl == second.net_pnl_inr
+    assert result.account.available_cash_inr == 100000 + metrics.net_pnl
+    path = tmp_path / "dashboard.json"
+    result.export_json(path)
+    report = json.loads(path.read_text())
+    assert len(report["trades"]) == 2 and report["metrics"]["basket_2"]["trades"] == 1
+    for key in ("expectancy", "max_drawdown_pct", "net_pnl", "win_rate_pct"):
+        assert re.fullmatch(r"-?\d+(\.\d+)?", report[key])
+    assert D(report["curve"][-1]["equity"]) == result.account.equity_inr
+    assert max(D(p["drawdown_pct"]) for p in report["curve"]) == metrics.max_drawdown_pct
+
+
+def test_target_gap_blocks_second_without_resizing(rows):
+    pair(rows, 25000, at(9, 36), [(50, 61), 61, 58])
+    pair(rows, 25100, at(10, 1), [50, 50, 50])
+    result = replay(rows)
+    (state,) = result.sessions
+    assert state.daily_target_hit and 1500 < state.realized_pnl_inr < 2250
+    assert state.baskets_entered == 1 and not state.session_locked
+    (skip,) = result.skipped
+    assert skip.reason == "insufficient_risk_budget" and skip.lots == 1
+
+
+def test_drawdown_precedes_daily_loss_and_persists(rows):
+    for day in (DAY, DAYS[5]):
+        pair(rows, 25000, at(9, 36, day), [(50, 30), 50, 50])
+    result = replay(rows, days=(DAY, DAYS[5]))
+    (trade,) = result.baskets
+    assert trade.exit_reason is ExitReason.ACCOUNT_DRAWDOWN
+    assert result.account.shutdown_at == at(9, 37)
+    assert result.account.account_shutdown and result.sessions[1].baskets_entered == 0
+    assert result.metrics().max_drawdown_pct >= 5
+
+
+@pytest.mark.parametrize("missing", [None, at(15, 13), at(15, 14), at(15, 15), at(10, 0)])
+def test_eod_with_truncated_spot_and_missing_frozen_leg(rows, missing):
+    rows[DAY, SPOT] = rows[DAY, SPOT][:20]
+    pair(rows, 25000, at(9, 36), [50] * 339 + [(51, 36)])
+    if missing:
+        rows[DAY, "25000PE"] = [b for b in rows[DAY, "25000PE"] if b.timestamp != missing]
+    result = replay(rows, replace(CONFIG, max_holding_minutes=400))
+    (trade,) = result.baskets
+    assert result.sessions[0].open_basket is None
+    if missing:
+        assert trade.exit_reason is ExitReason.MISSING_DATA_INVALIDATION
+        assert not trade.data_valid and trade.exit_fill is None
+        assert result.account.available_cash_inr == CONFIG.starting_capital_inr
+        assert result.metrics().invalidated == 1 and result.metrics().trades == 0
+        assert not result.report()["trades"]
+    else:
+        assert trade.exit_reason is ExitReason.EOD_SQUARE_OFF
+        assert trade.exit_decision_time == at(15, 14)
+        assert trade.exit_fill.fill_time == at(15, 15)
+        assert trade.exit_fill.ce_fill.reference_price == 51
+
+
+@pytest.mark.parametrize(
+    ("capital", "signal", "fill", "stage", "reason"),
+    [
+        (15000, 40, 50, "fill", "insufficient_cash"),
+        (100000, 40, 50, "fill", "insufficient_risk_budget"),
+        (100000, 51, 40, "signal", "insufficient_risk_budget"),
+        (100000, None, 40, "signal", "missing_leg_data"),
+        (100000, 40, None, "fill", "missing_leg_data"),
+    ],
+)
+def test_percentage_rejection_never_resizes(rows, capital, signal, fill, stage, reason):
+    pair(rows, 25000, at(9, 34), [signal, 95, fill, 40])
+    cfg = replace(CONFIG, risk_mode=RiskMode.PREMIUM_PCT, starting_capital_inr=D(capital))
+    result = replay(rows, cfg)
+    (skip,) = result.skipped
+    assert (skip.stage, skip.reason, skip.lots) == (stage, reason, 2)
+    assert result.metrics().skipped_by_reason == {reason: 1}
+    assert not result.baskets and result.sessions[0].baskets_entered == 0
+    assert result.account.available_cash_inr == capital
+
+
+def test_modes_same_dates_different_thresholds_and_frozen_strike(rows):
+    pair(rows, 25000, at(9, 34), [(95, 40), 95, (45, 45), 41, 41, 41] + [45] * 65)
+    pair(rows, 25100, at(9, 36), [65] * 65)
+    comparison = compare_risk_modes(
+        source(rows), CONFIG, trade_sessions=[DAY], warmup_sessions=WARM
+    )
+    fixed, pct = comparison[RiskMode.FIXED_INR], comparison[RiskMode.PREMIUM_PCT]
+    assert fixed.trade_sessions == pct.trade_sessions == (DAY,)
+    assert fixed.account is not pct.account
+    a, b = fixed.baskets[0], pct.baskets[0]
+    assert a.position.entry_fill == b.position.entry_fill
+    assert a.position.planned_risk_inr == 1500
+    assert b.position.planned_risk_inr == b.position.entry_fill.total_gross_value * D(".10")
+    assert a.exit_reason is ExitReason.MAX_HOLDING_TIME
+    assert a.exit_decision_time == at(10, 36)
+    assert a.exit_fill.ce_fill.contract.strike == 25000
+    assert a.exit_fill.ce_fill.reference_price == 45
+    assert b.exit_reason is ExitReason.BASKET_STOP_LOSS
+    assert b.exit_decision_time == at(9, 38)
+
+
+def test_gap_in_orb_and_conflicting_bars(rows):
+    rows[DAY, SPOT].pop(1)
+    result = replay(rows)
+    assert result.sessions[0].opening_range is None and not result.skipped
+    assert result.incomplete_spot_groups == (at(9, 15),)
+    rows[DAY, SPOT].append(candle(SPOT, at(9, 15), 500))
+    with pytest.raises(DataError, match="Conflicting"):
+        replay(rows)
+
+
+def test_reentry_uses_own_target_and_cost_stress_reprices_fills(rows):
+    pair(rows, 25000, at(9, 36), [(50, 62), 62, 62])
+    pair(rows, 25100, at(10, 1), [50, 63, 63, 63])
+    baseline = replay(rows)
+    stress = replay(rows, replace(CONFIG, slippage_multiplier=D(2)))
+    for run in (baseline, stress):
+        first, second = run.baskets
+        assert first.exit_reason is ExitReason.DAILY_PROFIT_TARGET
+        assert second.exit_reason is ExitReason.BASKET_TAKE_PROFIT
+        assert second.net_pnl_inr >= 1500 and run.metrics().profit_floor_breaches == 0
+        assert run.metrics().profit_factor is None
+        assert run.metrics().win_rate_pct == 100
+    assert stress.metrics().net_pnl < baseline.metrics().net_pnl
+    assert stress.baskets[0].total_slippage_inr > baseline.baskets[0].total_slippage_inr
+
+
+def test_valid_close_then_missing_exit_open_does_not_use_later_prices(rows):
+    pair(rows, 25000, at(9, 36), [(50, 62), 62, None, 63])
+    result = replay(rows)
+    (trade,) = result.baskets
+    assert trade.exit_decision_time == at(9, 37)
+    assert trade.exit_reason is ExitReason.MISSING_DATA_INVALIDATION
+    assert trade.exit_fill is None and result.sessions[0].session_locked
+    assert result.metrics().profit_floor_breaches == 0
+    assert result.metrics().net_pnl == 0 and result.metrics().invalidated == 1
