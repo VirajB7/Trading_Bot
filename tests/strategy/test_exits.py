@@ -125,3 +125,34 @@ def test_eod_triggers_one_minute_before_execution():
     intent = evaluate_exit(pos, CFG, as_of=now, net_pnl_inr=D(0))
     assert intent.reason is ExitReason.EOD_SQUARE_OFF
     assert intent.decision_time == now
+
+
+@pytest.mark.parametrize(
+    ("pnl", "reason"),
+    [
+        (None, ExitReason.MISSING_DATA_INVALIDATION),
+        (D(-750), ExitReason.EOD_SQUARE_OFF),
+        (D(1500), ExitReason.EOD_SQUARE_OFF),
+    ],
+)
+def test_exit_priority_at_eod_and_holding_deadline(pnl, reason):
+    now = FILL.replace(hour=15, minute=14)
+    pos = position(BasketNumber.SECOND, now - timedelta(minutes=60), 750, 1500)
+    assert now == pos.max_holding_deadline
+    intent = evaluate_exit(pos, CFG, as_of=now, net_pnl_inr=pnl)
+    assert (intent.reason, intent.decision_time) == (reason, now)
+
+
+@pytest.mark.parametrize(
+    ("pnl", "reason"),
+    [
+        (None, ExitReason.MISSING_DATA_INVALIDATION),
+        (D(-1500), ExitReason.MAX_HOLDING_TIME),
+        (D(3000), ExitReason.MAX_HOLDING_TIME),
+    ],
+)
+def test_exit_priority_at_holding_deadline_before_eod(pnl, reason):
+    pos = position(BasketNumber.FIRST, FILL, 1500, 3000)
+    now = FILL + timedelta(minutes=60)
+    intent = evaluate_exit(pos, CFG, as_of=now, net_pnl_inr=pnl)
+    assert (intent.reason, intent.decision_time) == (reason, now)

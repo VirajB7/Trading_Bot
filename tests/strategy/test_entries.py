@@ -45,7 +45,7 @@ RECORDS = tuple(
 )
 
 
-def history(count=4, direction=1, jump=25, *, pullbacks=False) -> list[Observation]:
+def history(count=4, direction=1, jump=25, *, pullbacks=False, prior_bars=0) -> list[Observation]:
     """Four sessions of trend followed by today's consolidation and breakout."""
     calc = IndicatorCalculator(CFG)
     result = []
@@ -59,7 +59,7 @@ def history(count=4, direction=1, jump=25, *, pullbacks=False) -> list[Observati
         close = D(25000 + direction * (jump if i == count - 1 else offset))
         bar = Candle("NSE:NIFTY50-INDEX", Timeframe.M5, stamp, close, close + 1, close - 1, close)
         snap = calc.update(bar, as_of=bar.close_time)
-        if i >= 0:
+        if i >= -prior_bars:
             result.append((bar, snap))
     return result
 
@@ -203,6 +203,32 @@ def test_cooldown_shutdown_budget_and_cutoff():
     assert entry(rows, DailySessionState(DAY, baskets_entered=2)) is None
     late = history(57, jump=75, pullbacks=True)
     assert entry(late, second(late)) is None
+
+
+def test_second_basket_can_be_disabled_after_daily_target():
+    rows = history(14, jump=75, pullbacks=True)
+    state = second(rows, daily_target_hit=True, realized_pnl_inr=CFG.daily_profit_target_inr)
+    assert entry(rows, state)
+    assert entry(rows, state, config=replace(CFG, allow_second_after_target=False)) is None
+
+
+@pytest.mark.parametrize("count, is_second", [(21, False), (56, True)])
+def test_midday_spot_gap_in_lookback_blocks_entry(count, is_second):
+    rows = history(count, jump=75 if is_second else 25, pullbacks=is_second)
+    state = second(rows) if is_second else DailySessionState(DAY)
+    assert entry(rows, state)
+
+    # Keep the opening range and enough trailing observations, but lose one 5m slot.
+    missing_index = -7 if is_second else -2
+    del rows[missing_index]
+    assert entry(rows, state) is None
+
+
+def test_early_continuation_accepts_lookback_across_sessions():
+    rows = history(10, jump=75, pullbacks=True, prior_bars=3)
+    assert rows[2][0].session_date < rows[3][0].session_date == DAY
+    intent = entry(rows, second(rows))
+    assert intent.entry_reason is EntryReason.BASKET2_BULLISH_CONTINUATION
 
 
 def test_percentage_budget_uses_signal_time_pair_without_resizing():

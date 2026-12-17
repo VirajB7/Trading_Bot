@@ -3,6 +3,7 @@
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from decimal import Decimal
+from itertools import pairwise
 
 from data.metadata import ContractRecord, TradingCalendar
 from models import (
@@ -105,6 +106,7 @@ def evaluate_entry(
     """Evaluate ordered (spot bar, T5 snapshot) pairs at an exact five-minute close.
 
     Supply the session plus at least 12 preceding bars for early continuations.
+    A gap between bars of the same session blocks a signal within the lookback.
     Percentage mode needs a signal-time estimate of the total gross premium for
     the pair and per-leg quantity. Risk must recheck cash, fees and fill sizing.
     """
@@ -139,18 +141,24 @@ def evaluate_entry(
     required = 4 if number is BasketNumber.FIRST else 13
     if len(completed) < required or completed[-1][0].close_time != now:
         return None
-    previous_time = None
-    for bar, snapshot in completed[-required:]:
+    lookback = completed[-required:]
+    previous = None
+    for bar, snapshot in lookback:
         if (
             bar.timeframe is not Timeframe.M5
             or bar.symbol != "NSE:NIFTY50-INDEX"
             or bar.timestamp != snapshot.timestamp
             or bar.close_time != snapshot.close_time
             or bar.close != snapshot.close
-            or (previous_time is not None and bar.timestamp <= previous_time)
+            or (previous is not None and bar.timestamp <= previous.timestamp)
         ):
             raise ValueError("Expected ordered five-minute spot bars with matching T5 snapshots")
-        previous_time = bar.timestamp
+        previous = bar
+    if any(
+        earlier.session_date == later.session_date and earlier.close_time != later.timestamp
+        for (earlier, _), (later, _) in pairwise(lookback)
+    ):
+        return None
     current = completed[-1][1]
     if not current.is_warmed_up or current.completed_warmup_candles < config.warmup_candles:
         return None
@@ -165,7 +173,7 @@ def evaluate_entry(
             or orb.frozen_at > now
         ):
             return None
-    reason = _setup(completed, number, orb)
+    reason = _setup(lookback, number, orb)
     if reason is None:
         return None
 

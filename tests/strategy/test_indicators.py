@@ -142,6 +142,28 @@ def test_unfinished_candle_cannot_change_warmup_or_values(trend: list[Candle]) -
     assert actual == replay(trend[:250])[-1]
 
 
+@pytest.mark.parametrize("missing_index", [249, 250])
+def test_midday_gap_preserves_indicator_state_and_waits_for_close(
+    trend: list[Candle], missing_index: int
+) -> None:
+    calculator = IndicatorCalculator(CONFIG)
+    for b in trend[:missing_index]:
+        calculator.update(b, as_of=b.close_time)
+
+    missing = trend[missing_index]
+    following = bar(missing_index + 1, BASE + missing_index + 1)
+    assert following.session_date == missing.session_date
+    with pytest.raises(ValueError, match="not closed"):
+        calculator.update(following, as_of=missing.close_time)
+
+    actual = calculator.update(following, as_of=following.close_time)
+    assert actual == replay([*trend[:missing_index], following])[-1]
+    assert actual.completed_warmup_candles == missing_index + 1
+    assert actual.is_warmed_up
+    assert actual.true_range == Decimal(3)
+    assert actual.atr14 == Decimal(29) / 14
+
+
 @pytest.mark.parametrize(
     "invalid",
     [
