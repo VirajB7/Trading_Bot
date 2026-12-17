@@ -1,0 +1,81 @@
+"""Pure basket-level thresholds and exits. Daily latches belong to risk."""
+
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from models import (
+    BasketNumber,
+    ExitIntent,
+    ExitReason,
+    OpenBasketPosition,
+    RiskMode,
+    StrategyConfig,
+    ensure_ist,
+    require_decimal,
+    require_positive_decimal,
+)
+
+
+def basket_limits(
+    config: StrategyConfig, number: BasketNumber, gross_premium: Decimal | None = None
+) -> tuple[Decimal, Decimal]:
+    """Positive stop and target amounts in INR, excluding charges from the basis."""
+    if config.risk_mode is RiskMode.PREMIUM_PCT:
+        basis = require_positive_decimal(gross_premium, "gross_premium")
+        return basis * config.basket_stop_pct, basis * config.basket_target_pct
+    risk = (
+        config.first_basket_risk_inr
+        if number is BasketNumber.FIRST
+        else config.second_basket_risk_inr
+    )
+    return risk, risk * config.reward_multiple
+
+
+def evaluate_exit(
+    position: OpenBasketPosition,
+    config: StrategyConfig,
+    *,
+    as_of: datetime,
+    net_pnl_inr: Decimal | None,
+) -> ExitIntent | None:
+    """Evaluate a synchronized minute close. None denotes missing liquidation data.
+
+    Supply net liquidation P&L after costs and slippage once. Missing data takes
+    priority, then scheduled square-off, holding deadline, and price thresholds.
+    """
+    now = ensure_ist(as_of)
+    if now <= position.entry_fill_time or now.second or now.microsecond:
+        raise ValueError("Expected a minute close after entry")
+    risk, target = basket_limits(
+        config, position.basket_number, position.entry_fill.total_gross_value
+    )
+    deadline = min(
+        position.max_holding_deadline,
+        position.entry_fill_time + timedelta(minutes=config.max_holding_minutes),
+    )
+    if net_pnl_inr is not None:
+        require_decimal(net_pnl_inr, "net_pnl_inr")
+    if net_pnl_inr is None:
+        reason = ExitReason.MISSING_DATA_INVALIDATION
+    elif (
+        now.date() != position.entry_fill_time.date()
+        or now.time() >= config.square_off_trigger_time
+    ):
+        reason = ExitReason.EOD_SQUARE_OFF
+    elif now >= deadline:
+        reason = ExitReason.MAX_HOLDING_TIME
+    elif net_pnl_inr <= -risk:
+        reason = ExitReason.BASKET_STOP_LOSS
+    elif net_pnl_inr >= target:
+        reason = ExitReason.BASKET_TAKE_PROFIT
+    else:
+        return None
+    return ExitIntent(
+        basket_id=position.basket_id,
+        reason=reason,
+        decision_time=now,
+        ce_contract_id=position.ce_contract.contract_id,
+        pe_contract_id=position.pe_contract.contract_id,
+        lots=position.lots,
+        quantity_per_leg=position.quantity_per_leg,
+    )
