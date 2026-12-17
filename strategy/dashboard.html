@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NIFTY / Session review</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f4f7;color:#172b40;font:14px -apple-system,BlinkMacSystemFont,Arial,sans-serif;font-variant-numeric:tabular-nums}
+header{background:#112638;color:white}nav,main{width:min(1240px,94%);margin:auto}
+nav,.row,.actions{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+nav{min-height:66px}nav strong{margin-right:24px;letter-spacing:2px}nav strong:before{content:'▂▅▇';color:#62dfbf;margin-right:12px}
+button,select,label.button{cursor:pointer;font:inherit;padding:10px 14px;border-radius:7px;background:white;color:#16354b;border:1px solid #d3dee6}
+nav button{background:none;color:#afc1d0;border:0;border-radius:0;padding:22px 8px;border-bottom:3px solid transparent}
+nav button.active{color:white;border-color:#62dfbf}nav small{margin-left:auto;color:#97b5c8}
+main{padding:28px 0 50px}.row{justify-content:space-between}h1{font-size:28px;letter-spacing:-1px;margin:0 0 6px}h2{font-size:16px;margin:0}small,p{color:#536b81;line-height:1.6;margin:0}
+.cards,.pair{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:20px}.pair{grid-template-columns:1fr 1fr;margin-top:14px}
+article{background:white;border-radius:12px;border:1px solid #dce4eb;padding:18px;min-width:0;overflow:auto}
+.cards b{display:block;font-size:24px;margin:7px 0;letter-spacing:-.6px}
+.cards small{font-size:12px;font-weight:600}.wide{margin-top:14px}
+canvas{width:100%;display:block;touch-action:pan-y;margin-top:8px}
+.legend{font-size:12px;display:flex;flex-wrap:wrap;gap:12px;color:#38536a}
+.tag{background:#d9f5ee;color:#006854;padding:6px 10px;border-radius:5px;font-size:12px}
+.warn{background:#fff0d6;color:#835100}table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:right}td,th{padding:11px;border-bottom:1px solid #edf1f5}td:first-child,th:first-child{text-align:left}
+.empty{text-align:center;padding:65px 12px}.empty h2{margin-bottom:10px}input{max-width:100%}
+@media(max-width:760px){.cards{grid-template-columns:1fr 1fr}.pair{grid-template-columns:1fr}nav small{display:none}nav{gap:5px}nav strong{margin-right:4px}article{padding:12px}.cards b{font-size:19px}nav button{font-size:12px}}
+</style>
+<header><nav><strong>NIFTY</strong><button id="inspect" class="active">Market review</button><button id="results">Backtests</button><small>OFFLINE &nbsp; / &nbsp; IST</small></nav></header>
+<main>
+<section id="market">
+<div class="row"><div><h1>Session review</h1><p id="contract"></p></div>
+<div class="actions"><span id="status" class="tag"></span><select id="session" aria-label="Session"></select></div></div>
+<div class="cards" id="stats"></div>
+<article class="wide"><div class="row"><h2>NIFTY 50 · 5 min</h2><div class="legend" id="ohlc"></div></div>
+<div id="spot"></div><p id="note"></p></article>
+<div class="pair"><article><h2>Average true range · 14</h2><div id="atr"></div></article>
+<article><h2>Directional strength · ADX 14</h2><div id="adx"></div></article></div>
+<div class="pair"><article><h2>Option premiums · 1 min</h2><div id="legs"></div></article>
+<article><h2>Straddle premium · 1 min</h2><div id="combined"></div></article></div>
+<article class="wide"><h2>Data quality</h2><p id="quality"></p></article>
+</section>
+<section id="back" hidden>
+<div class="row"><div><h1>Backtest results</h1><p>Local report viewer · INR</p></div><label>Load JSON report &nbsp; <input id="upload" type="file" accept=".json"></label></div>
+<p id="error" role="alert"></p>
+<div id="output"><article class="wide empty"><h2>No results loaded</h2><p>Import a completed run to inspect equity, drawdown and trades.<br>The replay engine is pending T9. No trades are simulated here.</p></article></div>
+</section>
+</main>
+<script>
+const sessions=__SESSIONS__;
+const $=id=>document.getElementById(id);
+const fmt=v=>v==null?'—':Number(v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+const green='#008b76',red='#dc5962',blue='#396bde',orange='#cf7909',purple='#8755cb';
+function node(parent,tag,text,cls){
+ const el=document.createElement(tag);parent.append(el);el.textContent=text??'';el.className=cls||'';return el
+}
+function cards(parent,items){
+ parent.replaceChildren();
+ for(const [label,value,hint] of items){
+  const box=node(parent,'article');node(box,'small',label);node(box,'b',value);node(box,'p',hint)
+ }
+}
+let charts=[],focusIndex=-1;
+function chart(parent,data,lines,height=155,candles=false){
+ parent.replaceChildren();
+ const legend=node(parent,'div','','legend'),canvas=node(parent,'canvas');
+ const values=data.flatMap(r=>[...lines.map(([key])=>r[key]),...(candles?[r.l,r.h]:[])]).filter(v=>v!=null).map(Number);
+ const low=values.reduce((a,b)=>Math.min(a,b),Infinity),high=values.reduce((a,b)=>Math.max(a,b),-Infinity);
+ function draw(){
+  const w=canvas.clientWidth;if(!w)return;
+  const scale=devicePixelRatio||1;canvas.width=w*scale;canvas.height=height*scale;canvas.style.height=height+'px';
+  const ctx=canvas.getContext('2d');ctx.scale(scale,scale);
+  const width=w-78,step=width/data.length,x=i=>6+(i+.5)*step;
+  const y=v=>high===low?height/2:14+(high-v)/(high-low)*(height-46);
+  const idx=focusIndex<0?data.length-1:Math.floor(focusIndex*data.length+1e-8)-1;
+  const current=data[idx]||{time:'Pending'};legend.replaceChildren();node(legend,'span',current.time);
+  for(const [key,name,color] of lines)node(legend,'strong',name+'  '+fmt(current[key])).style.color=color;
+  if(candles)$('ohlc').textContent=['o','h','l','c'].map(k=>k.toUpperCase()+' '+fmt(current[k])).join('   ·   ');
+  ctx.font='12px system-ui';ctx.fillStyle='#607589';
+  if(!values.length){ctx.textAlign='center';ctx.fillText('Waiting for more completed bars',w/2,height/2);return}
+  function line(a,b,c,d,color,size=1){
+   ctx.beginPath();ctx.moveTo(a,b);ctx.lineTo(c,d);ctx.strokeStyle=color;ctx.lineWidth=size;ctx.stroke()
+  }
+  for(let t=0;t<=(high===low?0:4);t++){
+   const v=low+(high-low)*t/4;line(6,y(v),width+6,y(v),'#e8eef3');ctx.fillText(fmt(v),width+11,y(v)+4)
+  }
+  ctx.textAlign='center';
+  const stride=Math.max(1,Math.ceil(data.length*85/width));
+  data.forEach((r,i)=>{
+   if(i%stride===0)ctx.fillText(r.time,Math.max(26,x(i)),height-6);
+   if(candles&&r.c!=null){
+    const color=+r.c>=+r.o?green:red,bw=Math.min(34,step*.62);
+    line(x(i),y(r.h),x(i),y(r.l),color,1.4);ctx.fillStyle=color;
+    ctx.fillRect(x(i)-bw/2,Math.min(y(r.o),y(r.c)),bw,Math.max(1,Math.abs(y(r.o)-y(r.c))));ctx.fillStyle='#607589'
+   }
+  });
+  for(const [key,,color] of lines){
+   data.forEach((r,i)=>{
+    if(r[key]==null)return;
+    if(data[i-1]?.[key]!=null)line(x(i-1),y(data[i-1][key]),x(i),y(r[key]),color,2);
+    if(i===idx||data[i-1]?.[key]==null){ctx.beginPath();ctx.arc(x(i),y(r[key]),3,0,Math.PI*2);ctx.fillStyle=color;ctx.fill()}
+   })
+  }
+  if(idx>=0&&focusIndex>=0){ctx.setLineDash([3,3]);line(x(idx),6,x(idx),height-25,'#8395a4')}
+ }
+ canvas.onpointermove=e=>{
+  const i=Math.max(0,Math.min(data.length-1,Math.floor((e.offsetX-6)/(canvas.clientWidth-78)*data.length)));
+  focusIndex=(i+1)/data.length-1e-10;charts.forEach(f=>f())
+ };
+ canvas.onpointerleave=()=>{focusIndex=-1;charts.forEach(f=>f())};
+ charts.push(draw);draw()
+}
+function review(){
+ charts=[];focusIndex=-1;
+ const n=$('session').selectedIndex,s=sessions[n],p=s.prices,m=s.options,last=p.at(-1),count=p.filter(r=>r.c!=null).at(-1)?.count||0;
+ const gaps=m.filter(r=>r.ce==null||r.pe==null||r.missing);
+ $('contract').textContent='Strike '+s.strike+'  ·  Expiry '+s.expiry+'  ·  Closing times in IST';
+ $('status').textContent=n===sessions.length-1?'Synthetic demo':'Historical sample';
+ $('status').className=n===sessions.length-1?'tag warn':'tag';
+ cards($('stats'),[['NIFTY close',fmt(last.c),last.time+' IST'],['Straddle / unit',fmt(m.at(-1).total),'CE + PE close'],['Warmup',count>=250?'Ready':count+' / 250',count+' completed bars'],['Complete minutes',(m.length-gaps.length)+' / '+m.length,gaps.length+' with gaps']]);
+ chart($('spot'),p,[['fast','EMA 20',blue],['slow','EMA 50',orange]],290,true);
+ chart($('atr'),p,[['atr','ATR',green]]);
+ chart($('adx'),p,[['adx','ADX',purple]]);
+ chart($('legs'),m,[['ce','CE',blue],['pe','PE',orange]],195);
+ chart($('combined'),m,[['total','CE + PE',green]],195);
+ $('note').textContent=(count<250?'Warmup incomplete. ATR, EMA 20, ADX and EMA 50 first appear at bars 14, 20, 28 and 50. ':'')+'Hover to inspect values at each close.';
+ $('quality').textContent=p.filter(r=>r.c==null).length+' incomplete 5-minute groups. '+(gaps.length?'Missing at '+gaps.map(r=>r.time+' '+[r.missing?'spot':'',r.ce==null?'CE':'',r.pe==null?'PE':''].join(' ')).join(', '):'All spot and option minutes present.')+' Missing prices are left blank.'
+}
+sessions.forEach((s,i)=>node($('session'),'option',(i===sessions.length-1?'Demo':'Sample')+' · '+s.date));
+$('session').onchange=review;
+let report;
+function showReport(r){
+ const data=r.curve;
+ const numeric=v=>typeof v==='string'&&/^-?\d+(\.\d+)?$/.test(v)&&Number.isFinite(Number(v));
+ if(!Array.isArray(data)||!data.length||!data.every(d=>typeof d.time==='string'&&numeric(d.equity)&&numeric(d.drawdown_pct))||
+ !['net_pnl','win_rate_pct','max_drawdown_pct','expectancy'].every(k=>numeric(r[k]))||
+ !Array.isArray(r.trades)||!r.trades.every(t=>numeric(t.net_pnl)&&['entry','exit','reason'].every(k=>typeof t[k]==='string')))throw Error();
+ report=r;charts=[];focusIndex=-1;
+ const out=$('output');out.replaceChildren();
+ cards(node(out,'div','','cards'),[['Net P&L',fmt(r.net_pnl),'INR'],['Win rate',fmt(r.win_rate_pct)+'%',r.trades.length+' trades'],['Max drawdown',fmt(r.max_drawdown_pct)+'%','Peak to trough'],['Expectancy',fmt(r.expectancy),'INR per trade']]);
+ chart(node(out,'article','','wide'),data,[['equity','Equity ₹',green]],260);
+ chart(node(out,'article','','wide'),data,[['drawdown_pct','Drawdown %',red]]);
+ const table=node(node(out,'article','','wide'),'table'),head=node(table,'tr');
+ for(const title of ['Entry (IST)','Exit (IST)','Exit reason','Net P&L ₹'])node(head,'th',title);
+ for(const t of r.trades){const row=node(table,'tr');for(const v of [t.entry,t.exit,t.reason,fmt(t.net_pnl)])node(row,'td',v)}
+}
+$('upload').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;
+ try{showReport(JSON.parse(await file.text()));$('error').textContent='Loaded '+file.name}
+ catch{$('error').textContent='Invalid report. Check DASHBOARD.md for the JSON format.';report=null;charts=[];$('output').replaceChildren()}
+};
+function tab(back){
+ $('market').hidden=back;$('back').hidden=!back;
+ $('inspect').classList.toggle('active',!back);$('results').classList.toggle('active',back);
+ if(!back)review();else if(report)showReport(report);else charts=[]
+}
+$('inspect').onclick=()=>tab(false);$('results').onclick=()=>tab(true);
+window.onresize=()=>charts.forEach(f=>f());review();
+</script></html>
