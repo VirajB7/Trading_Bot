@@ -36,3 +36,44 @@ def test_demo_is_warm_and_separate() -> None:
     assert "__SESSIONS__" not in page
     assert "Synthetic demo" in page
     assert "No results loaded" in page
+
+
+def test_audit_report_can_be_embedded_without_script_injection(tmp_path):
+    import json
+
+    from data.storage import write_json
+
+    unsafe = "</script><script>alert(42)</script>__SESSIONS__"
+    report = tmp_path / "report.json"
+    write_json(report, {"trades": [{"reason": unsafe}]})
+    page = render([CAPTURE], report=report)
+    assert unsafe not in page and page.count("</script>") == 1
+    embedded = page.split("const initialReport=", 1)[1].split(";\n", 1)[0]
+    assert json.loads(embedded)["trades"][0]["reason"] == unsafe
+    assert "innerHTML" not in page and "<script src" not in page
+
+
+def test_backtest_audit_controls_and_legacy_support():
+    page = render([CAPTURE])
+    for hook in (
+        "audit-session",
+        "trade-filter",
+        "trade-table",
+        "sessionChart",
+        "marker ",
+        " IN · ",
+        " OUT",
+        "Why did we enter?",
+        "entry_audit",
+        "Actual values",
+        "Entry NIFTY",
+        "Exit NIFTY",
+        "Entry CE",
+        "Exit PE",
+        "Charges + slippage",
+        "All sessions",
+        "No entry audit",
+        "Session candles unavailable",
+    ):
+        assert hook in page
+    assert "pending T9" not in page and "const initialReport=null;" in page

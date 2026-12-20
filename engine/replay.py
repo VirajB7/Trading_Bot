@@ -5,10 +5,11 @@ from dataclasses import replace
 from datetime import date, datetime, time
 from decimal import Decimal
 
+from data.metadata import sessions_between
 from data.series import MINUTE
 from data.storage import DataError
 from engine.market import ReplayData, SessionMarket
-from engine.metrics import Mark, ReplayResult, SkippedEntry
+from engine.metrics import EntryAudit, Mark, ReplayResult, SessionAudit, SkippedEntry
 from execution import BacktestExecutor
 from models import (
     IST,
@@ -55,6 +56,8 @@ class _Replay:
         self.skipped: list[SkippedEntry] = []
         self.marks: list[Mark] = []
         self.incomplete: list[datetime] = []
+        self.entries: list[EntryAudit] = []
+        self.session_audits: list[SessionAudit] = []
 
     def _entry(
         self, market: SessionMarket, state: DailySessionState, now: datetime
@@ -105,6 +108,21 @@ class _Replay:
             intent = None
         if rejection:
             self.skipped.append(SkippedEntry(now, number, lots, "signal", rejection))
+        if intent is not None:
+            self.entries.append(
+                EntryAudit(
+                    tuple(self.history[-13:]),
+                    state.opening_range,
+                    state.last_exit_time,
+                    not state.session_locked and not self.risk.account.account_shutdown,
+                    state.remaining_risk_budget(config),
+                    self.risk.account.available_cash_inr,
+                    len(
+                        sessions_between(self.data.calendar, now.date(), intent.ce_contract.expiry)
+                    ),
+                    intent.planned_risk_inr,
+                )
+            )
         return intent
 
     def _mark(
@@ -234,6 +252,29 @@ class _Replay:
             assert invalid is not None
             result = broker.execute_exit(invalid, None)
             self.marks.append(Mark(market.window.end, result.position.basket_number, ZERO, True))
+        if state.closed_baskets:
+            # Resolve spot event prices only after settlement. Never read additional legs.
+            decisions = {
+                t
+                for b in state.closed_baskets
+                for t in (b.position.entry_decision_time, b.exit_decision_time)
+            }
+            fills = {
+                f.fill_time
+                for b in state.closed_baskets
+                for f in (b.position.entry_fill, b.exit_fill)
+                if f
+            }
+            self.session_audits.append(
+                SessionAudit(
+                    day,
+                    state.opening_range,
+                    tuple(o for o in self.history if o[0].session_date == day),
+                    tuple(
+                        b for b in market.spot if b.timestamp in fills or b.close_time in decisions
+                    ),
+                )
+            )
         self.history = self.history[-12:]
         return state
 
@@ -272,6 +313,8 @@ def run_replay(
         tuple(replay.skipped),
         tuple(replay.marks),
         tuple(replay.incomplete),
+        tuple(replay.entries),
+        tuple(replay.session_audits),
     )
 
 

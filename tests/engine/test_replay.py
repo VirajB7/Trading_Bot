@@ -365,6 +365,11 @@ def test_modes_same_dates_different_thresholds_and_frozen_strike(rows):
     assert a.exit_fill.ce_fill.reference_price == 45
     assert b.exit_reason is ExitReason.BASKET_STOP_LOSS
     assert b.exit_decision_time == at(9, 38)
+    audit = pct.report()["trades"][0]["entry_audit"]
+    assert D(audit["signal_planned_risk"]) == D("40") * 2 * 150 * D(".10")
+    assert D(audit["planned_risk"]) == b.position.planned_risk_inr
+    assert audit["signal_planned_risk"] != audit["planned_risk"]
+    assert all(check["passed"] for check in audit["checks"])
 
 
 def test_gap_in_orb_and_conflicting_bars(rows):
@@ -402,3 +407,94 @@ def test_valid_close_then_missing_exit_open_does_not_use_later_prices(rows):
     assert trade.exit_fill is None and result.sessions[0].session_locked
     assert result.metrics().profit_floor_breaches == 0
     assert result.metrics().net_pnl == 0 and result.metrics().invalidated == 1
+
+
+@pytest.mark.parametrize("bearish", [False, True])
+def test_signal_audit_and_exact_fill_prices(rows, bearish):
+    if bearish:
+        for day in (*WARM, DAY):
+            rows[day, SPOT] = [candle(SPOT, b.timestamp, 50000 - b.close) for b in rows[day, SPOT]]
+    # Distinguish the entry decision close from the next minute's open.
+    rows[DAY, SPOT][21] = candle(SPOT, at(9, 36), 25007)
+    pair(rows, 25000, at(9, 36), [(50, 62), 62, 63])
+    rows[DAY, "25000PE"] = [
+        candle("25000PE", at(9, 36) + i * MINUTE, price, 70) for i, price in enumerate([55, 70, 69])
+    ]
+    result = replay(rows)
+    report = result.report()
+    json.dumps(report)
+    trade = report["trades"][0]
+    pos = result.baskets[0].position
+    audit = trade["entry_audit"]
+    assert (trade["date"], trade["strike"], trade["expiry"]) == (str(DAY), "25000", str(DAYS[-1]))
+    assert (trade["lots"], trade["quantity_per_leg"]) == (2, 150)
+    assert trade["entry_spot"] == audit["close_t"] == ("24980" if bearish else "25020")
+    assert trade["entry_spot_fill_open"] == "25007"
+    assert trade["exit_spot"] == "25007"
+    assert trade["exit_spot_fill_open"] == trade["entry_spot"]
+    for event, fill in (("entry", pos.entry_fill), ("exit", result.baskets[0].exit_fill)):
+        for side, leg in (("ce", fill.ce_fill), ("pe", fill.pe_fill)):
+            assert D(trade[f"{event}_{side}_ref"]) == leg.reference_price
+            assert D(trade[f"{event}_{side}_fill"]) == leg.fill_price
+            assert leg.fill_price != leg.reference_price
+    assert audit["signal_bar_close_time"] == trade["entry_decision"]
+    assert audit["warmup_bars"] == 304 and audit["required_warmup_bars"] == 250
+    assert audit["sessions_to_expiry"] == 4
+    assert audit["setup"] == (
+        "basket1_bearish_expansion" if bearish else "basket1_bullish_expansion"
+    )
+    assert D(audit["tr_threshold"]) == D("1.25") * D(audit["atr14_prev"])
+    assert D(audit["u_level"]) == D(audit["orh"]) + D(".10") * D(audit["atr14_t"])
+    assert D(audit["d_level"]) == D(audit["orl"]) - D(".10") * D(audit["atr14_t"])
+    assert D(audit["estimated_entry_cost"]) == pos.entry_cash_outflow_inr
+    assert D(audit["available_cash"]) == 100000
+    assert all(c["passed"] is True for c in audit["checks"])
+    (session,) = report["sessions"]
+    assert session["date"] == str(DAY) and len(session["bars"]) == 75
+    bar = session["bars"][3]
+    assert bar["time"] == "09:35" and bar["fast"] == audit["ema20_t"]
+    assert bar["adx"] == audit["adx14_t"] and bar["atr"] == audit["atr14_t"]
+    assert session["bars"][0]["fast"] == audit["ema20_t_minus_3"]
+    # A diagnostic failure must be observable independently of the execution result.
+    edited = replace(result, entries=(replace(result.entries[0], cash=D(0)),))
+    assert [
+        c["name"] for c in edited.report()["trades"][0]["entry_audit"]["checks"] if not c["passed"]
+    ] == ["Cash"]
+
+
+def test_same_session_audit_preserves_pre_entry_budget_and_prior_session_lags(rows):
+    pair(rows, 25000, at(9, 36), [(50, 62), 62, 62])
+    pair(rows, 25100, at(10, 1), [50, 38, 38, 38])
+    result = replay(rows)
+    report = result.report()
+    first, second = report["trades"]
+    (session,) = report["sessions"]
+    assert first["date"] == second["date"] == session["date"]
+    assert [e["basket"] for e in session["options_at_events"]] == [1, 1, 2, 2]
+    assert (second["basket"], second["lots"], second["quantity_per_leg"]) == (2, 1, 75)
+    assert second["entry_ce_ref"] == "50" and second["exit_pe_ref"] == "38"
+    audit = second["entry_audit"]
+    assert audit["prior_basket_closed_at"] == first["exit"]
+    assert audit["cooldown_minutes_elapsed"] == 22
+    assert audit["daily_shutdown_clear"] is True
+    assert audit["setup"] == "basket2_bullish_continuation"
+    assert audit["breakout_level"] == "25021"
+    assert audit["atr14_t_minus_3"] == session["bars"][5]["atr"]
+    assert audit["adx14_t_minus_3"] == session["bars"][5]["adx"]
+    assert D(audit["remaining_daily_risk_budget"]) == D(first["net_pnl"]) - 1500
+    assert D(audit["available_cash"]) == 100000 + D(first["net_pnl"])
+    assert D(audit["minimum_spread"]) == D("0.5") * D(audit["atr14_t"])
+    for t in (first, second):
+        for check in t["entry_audit"]["checks"]:
+            assert check["passed"] is True
+            assert all(key in t["entry_audit"] for key in check["fields"])
+
+
+def test_invalid_trade_preserves_entry_audit_without_inventing_exit(rows):
+    pair(rows, 25000, at(9, 36), [50])
+    report = replay(rows).report()
+    (invalid,) = report["invalid_baskets"]
+    assert invalid["entry_ce_ref"] == "50" and invalid["entry_spot"] == "25020"
+    assert invalid["entry_audit"]["basket"] == 1
+    assert "exit_ce_fill" not in invalid and invalid["exit_spot_fill_open"] is None
+    assert len(report["sessions"][0]["options_at_events"]) == 1

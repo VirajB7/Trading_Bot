@@ -20,6 +20,36 @@ canvas{width:100%;display:block;touch-action:pan-y;margin-top:8px}
 .warn{background:#fff0d6;color:#835100}table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:right}td,th{padding:11px;border-bottom:1px solid #edf1f5}td:first-child,th:first-child{text-align:left}
 .empty{text-align:center;padding:65px 12px}.empty h2{margin-bottom:10px}input{max-width:100%}
 @media(max-width:760px){.cards{grid-template-columns:1fr 1fr}.pair{grid-template-columns:1fr}nav small{display:none}nav{gap:5px}nav strong{margin-right:4px}article{padding:12px}.cards b{font-size:19px}nav button{font-size:12px}}
+#back{font-variant-numeric:tabular-nums}
+#back label{color:#455a70;font-weight:600}
+#back select{margin-left:6px}
+#back .row+p,#error:not(:empty){margin-top:10px}
+.chart-scroll,.ledger,.callout{overflow:auto}
+.plot{position:relative;min-width:720px}
+.plot canvas{height:360px;margin:0}
+.quote{margin:14px 0 8px;min-height:22px}
+.marker{position:absolute;padding:5px 9px;font-size:12px;font-weight:700;color:white;border:0;border-radius:5px}
+.marker:hover,.marker:focus{outline:3px solid #bccad9}
+.first,.gain{color:#007965;font-weight:700}
+.second{color:#6842ac;font-weight:700}
+.marker.first{background:#007965;color:white}
+.marker.second{background:#6842ac;color:white}
+.callout,.audit{background:white;padding:16px;border:1px solid #dce4eb;border-radius:10px}
+.callout{background:#f6f9fb;margin-top:12px}
+.callout p,.audit p,.ledger{margin-top:12px}
+.audit summary{cursor:pointer;font-weight:700;font-size:16px}
+.audit summary span{display:inline-block;margin-left:12px;font-size:13px}
+.audit{overflow:auto}
+.checks{margin-top:12px;white-space:normal;min-width:690px}
+.checks :is(td,th){text-align:left}
+.checks td:nth-child(3){overflow-wrap:anywhere;font-family:ui-monospace,monospace}
+.checks small{font:13px system-ui}
+.fail{background:#ffe7e8}
+.fail,.loss{color:#ab3343;font-weight:700}
+#trade-table tr[tabindex]{cursor:pointer}
+#trade-table tr[tabindex]:hover,#trade-table .selected{background:#e9f4fc}
+#trade-table td:nth-child(3){text-align:left}
+#trade-table th,.checks th,.callout th{font-size:12px;color:#516579}
 </style>
 <header><nav><strong>NIFTY</strong><button id="inspect" class="active">Market review</button><button id="results">Backtests</button><small>OFFLINE &nbsp; / &nbsp; IST</small></nav></header>
 <main>
@@ -36,9 +66,9 @@ canvas{width:100%;display:block;touch-action:pan-y;margin-top:8px}
 <article class="wide"><h2>Data quality</h2><p id="quality"></p></article>
 </section>
 <section id="back" hidden>
-<div class="row"><div><h1>Backtest results</h1><p>Local report viewer · INR</p></div><label>Load JSON report &nbsp; <input id="upload" type="file" accept=".json"></label></div>
+<div class="row"><div><h1>Backtest results</h1><p id="run-info">Local report viewer · INR</p></div><label>Load JSON report &nbsp; <input id="upload" type="file" accept=".json"></label></div>
 <p id="error" role="alert"></p>
-<div id="output"><article class="wide empty"><h2>No results loaded</h2><p>Import a completed run to inspect equity, drawdown and trades.<br>The replay engine is pending T9. No trades are simulated here.</p></article></div>
+<div id="output"><article class="wide empty"><h2>No results loaded</h2><p>Import a completed run to inspect equity, drawdown and trades.</p></article></div>
 </section>
 </main>
 <script>
@@ -58,6 +88,7 @@ function cards(parent,items){
 let charts=[],focusIndex=-1;
 function chart(parent,data,lines,height=155,candles=false){
  parent.replaceChildren();
+ const padding=parent.closest("#back")?104:78;
  const legend=node(parent,'div','','legend'),canvas=node(parent,'canvas');
  const values=data.flatMap(r=>[...lines.map(([key])=>r[key]),...(candles?[r.l,r.h]:[])]).filter(v=>v!=null).map(Number);
  const low=values.reduce((a,b)=>Math.min(a,b),Infinity),high=values.reduce((a,b)=>Math.max(a,b),-Infinity);
@@ -65,7 +96,7 @@ function chart(parent,data,lines,height=155,candles=false){
   const w=canvas.clientWidth;if(!w)return;
   const scale=devicePixelRatio||1;canvas.width=w*scale;canvas.height=height*scale;canvas.style.height=height+'px';
   const ctx=canvas.getContext('2d');ctx.scale(scale,scale);
-  const width=w-78,step=width/data.length,x=i=>6+(i+.5)*step;
+  const width=w-padding,step=width/data.length,x=i=>6+(i+.5)*step;
   const y=v=>high===low?height/2:14+(high-v)/(high-low)*(height-46);
   const idx=focusIndex<0?data.length-1:Math.floor(focusIndex*data.length+1e-8)-1;
   const current=data[idx]||{time:'Pending'};legend.replaceChildren();node(legend,'span',current.time);
@@ -80,9 +111,14 @@ function chart(parent,data,lines,height=155,candles=false){
    const v=low+(high-low)*t/4;line(6,y(v),width+6,y(v),'#e8eef3');ctx.fillText(fmt(v),width+11,y(v)+4)
   }
   ctx.textAlign='center';
-  const stride=Math.max(1,Math.ceil(data.length*85/width));
+  const dated=data[0]?.time?.length>10;
+  const stride=Math.max(1,Math.ceil(data.length*(dated?140:85)/width));
+  let lastLabel=-Infinity;
   data.forEach((r,i)=>{
-   if(i%stride===0)ctx.fillText(r.time,Math.max(26,x(i)),height-6);
+   const labelX=Math.max(dated?65:26,x(i));
+   if(i%stride===0&&(!dated||labelX-lastLabel>125)){
+    ctx.fillText(r.time,labelX,height-6);lastLabel=labelX
+   }
    if(candles&&r.c!=null){
     const color=+r.c>=+r.o?green:red,bw=Math.min(34,step*.62);
     line(x(i),y(r.h),x(i),y(r.l),color,1.4);ctx.fillStyle=color;
@@ -99,7 +135,7 @@ function chart(parent,data,lines,height=155,candles=false){
   if(idx>=0&&focusIndex>=0){ctx.setLineDash([3,3]);line(x(idx),6,x(idx),height-25,'#8395a4')}
  }
  canvas.onpointermove=e=>{
-  const i=Math.max(0,Math.min(data.length-1,Math.floor((e.offsetX-6)/(canvas.clientWidth-78)*data.length)));
+  const i=Math.max(0,Math.min(data.length-1,Math.floor((e.offsetX-6)/(canvas.clientWidth-padding)*data.length)));
   focusIndex=(i+1)/data.length-1e-10;charts.forEach(f=>f())
  };
  canvas.onpointerleave=()=>{focusIndex=-1;charts.forEach(f=>f())};
@@ -123,6 +159,183 @@ function review(){
 }
 sessions.forEach((s,i)=>node($('session'),'option',(i===sessions.length-1?'Demo':'Sample')+' · '+s.date));
 $('session').onchange=review;
+const missing='—';
+const display=v=>v==null?missing:String(v);
+const nameOf=v=>display(v).replaceAll('_',' ');
+const setupOf=t=>nameOf(t.entry_audit?.setup??t.setup).replace(/^basket[12] /,'');
+const dayOf=t=>t.date??(t.entry.length>10?t.entry.slice(0,10):missing);
+const clock=v=>v?.split(' ').at(-1)??missing;
+const leg=(t,event,side)=>[t[event+'_'+side+'_fill'],t[event+'_'+side+'_ref']].map(display).join(' / ');
+const basket=t=>t.basket?'B'+t.basket:missing;
+const tone=t=>t.basket===2?'second':'first';
+function rowOf(table,values,tag='td'){
+ const row=node(table,'tr');
+ for(const value of values)node(row,tag,display(value));
+ return row
+}
+function eventDetails(box,t){
+ box.replaceChildren();
+ node(box,'strong',basket(t)+' · '+display(t.lots)+' lots · '+display(t.quantity_per_leg)+' units per leg · Strike '+display(t.strike)+' · Expiry '+display(t.expiry));
+ const tab=node(box,'table');
+ rowOf(tab,['Event','Decision IST','Fill IST','NIFTY decision','NIFTY fill open','CE fill / ref','PE fill / ref'],'th');
+ for(const k of ['entry','exit']){
+  rowOf(tab,[k==='entry'?'Entry':'Exit',t[k+'_decision'],t[k],t[k+'_spot'],t[k+'_spot_fill_open'],leg(t,k,'ce'),leg(t,k,'pe')])
+ }
+ node(box,'p',nameOf(t.reason)+' · Net ₹'+fmt(t.net_pnl)+' · Fees ₹'+fmt(t.fees)+' · Slippage ₹'+fmt(t.slippage)+(t.detail?' · '+t.detail:''))
+}
+function auditPanel(panel,t){
+ panel.replaceChildren();
+ const audit=t.entry_audit, checks=audit?.checks??[];
+ const summary=node(panel,'summary','Why did we enter?  ·  '+basket(t)+'  ·  '+setupOf(t));
+ if(!checks.length){node(panel,'p','— No entry audit in this report.');return}
+ const passed=checks.filter(c=>c.passed===true).length;
+ node(summary,'span',passed+' / '+checks.length+' passed',passed===checks.length?'tag':'tag fail');
+ node(panel,'p','Signal '+audit.signal_bar_close_time+' IST · NIFTY '+display(audit.spot_close_t)+' · Planned risk ₹'+display(t.planned_risk)+' · Target ₹'+display(t.planned_target));
+ const table=node(panel,'table','','checks');
+ rowOf(table,['Condition','Formula / Rule','Actual values','Result'],'th');
+ for(const check of checks){
+  const row=rowOf(table,[check.name,check.formula]);
+  const cell=node(row,'td');
+  for(const key of check.fields){
+   const line=node(cell,'div');
+   node(line,'small',nameOf(key)+'  ');
+   node(line,'span',display(audit[key]))
+  }
+  const ok=check.passed===true;
+  node(node(row,'td'),'span',ok?'PASS':'FAIL',ok?'tag':'tag fail')
+ }
+}
+function minutes(label){
+ const [h,m]=clock(label).split(':').map(Number);
+ return 60*h+m
+}
+function sessionChart(host,session,trades,selectTrade){
+ host.replaceChildren();
+ if(!session?.bars?.length){node(host,'p','— Session candles unavailable in this report.');return ()=>{}}
+ const bars=session.bars, start=9*60+15, count=75;
+ const readout=node(host,'p','','quote');
+ const frame=node(host,'div','','plot'), canvas=node(frame,'canvas');
+ const levels=[['ORH',session.orh],['ORL',session.orl]].filter(([,v])=>v!=null);
+ const prices=bars.flatMap(b=>[b.h,b.l,b.fast,b.slow]).filter(v=>v!=null).map(Number);
+ const lo=Math.min(...prices),hi=Math.max(...prices);
+ const index=b=>(minutes(b.time)-start)/5-1;
+ const markers=[];
+ for(const t of trades){
+  for(const k of ['entry','exit']){
+   if(!t[k])continue;
+   const slot=Math.floor((minutes(t[k])-start)/5);
+   const label=basket(t)+(k==='entry'?' IN · '+t.lots+'L':' OUT');
+   const button=node(frame,'button',label,'marker '+tone(t));
+   button.setAttribute('aria-label',label+' '+t[k]+' IST');
+   button.onfocus=button.onmouseenter=()=>selectTrade(t,false);
+   button.onclick=()=>selectTrade(t,true);
+   markers.push({slot,button,t,k})
+  }
+ }
+ function draw(){
+  const w=frame.clientWidth,h=360,scale=window.devicePixelRatio||1;
+  if(!w)return;
+  canvas.width=w*scale;canvas.height=h*scale;
+  const ctx=canvas.getContext('2d');ctx.scale(scale,scale);
+  const pitch=(w-92)/count,x=i=>12+(i+.5)*pitch,y=v=>75+(hi-v)/(hi-lo||1)*205;
+  function line(x1,y1,x2,y2,color){
+   ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.strokeStyle=color;ctx.stroke()
+  }
+  ctx.font='12px system-ui';ctx.fillStyle='#526575';
+  for(let i=0;i<=4;i++){
+   const v=lo+(hi-lo)*i/4;
+   line(10,y(v),w-79,y(v),'#e1e8ee');ctx.fillText(fmt(v),w-73,y(v)+4)
+  }
+  for(const [key,v] of levels){
+   ctx.setLineDash([5,4]);line(x(3),y(v),w-79,y(v),'#8596ab');ctx.setLineDash([]);
+   ctx.fillText(key,w-112,y(v)-4)
+  }
+  for(const [i,b] of bars.entries()){
+   const slot=index(b),cx=x(slot),up=Number(b.c)>=Number(b.o),color=up?green:red;
+   if(slot%9===0){ctx.fillStyle='#526575';ctx.fillText(b.time,cx-12,h-5)}
+   line(cx,y(b.h),cx,y(b.l),color);ctx.fillStyle=color;
+   ctx.fillRect(cx-pitch*.31,Math.min(y(b.o),y(b.c)),pitch*.62,Math.max(1,Math.abs(y(b.o)-y(b.c))));
+   const prev=bars[i-1];
+   if(prev&&index(prev)===slot-1)for(const [key,c] of [['fast',blue],['slow',orange]]){
+    if(prev[key]!=null&&b[key]!=null)line(x(slot-1),y(prev[key]),cx,y(b[key]),c)
+   }
+  }
+  for(const {slot,button,t,k} of markers){
+   const bar=bars.find(b=>index(b)===slot),cx=x(slot);
+   const top=(k==='entry'?5:288)+(t.basket===2?28:0);
+   const left=Math.max(2,Math.min(w-button.offsetWidth-2,cx-button.offsetWidth/2));
+   button.style.top=top+'px';button.style.left=left+'px';
+   const color=t.basket===2?'#6842ac':'#007965';
+   const cy=bar?y(t[k+'_spot_fill_open']??bar.o):178;
+   ctx.setLineDash([3,2]);line(left+button.offsetWidth/2,top+12,cx,cy,color);ctx.setLineDash([]);
+   if(bar){ctx.fillStyle=color;ctx.beginPath();ctx.arc(cx,cy,4,0,Math.PI*2);ctx.fill()}
+  }
+  canvas.onpointermove=e=>{
+   const slot=Math.floor((e.offsetX-12)/pitch),b=bars.find(b=>index(b)===slot);
+   if(b)readout.textContent=b.time+' close IST  ·  '+['o','h','l','c','fast','slow','atr','adx'].map((k,i)=>['O','H','L','C','EMA20','EMA50','ATR14','ADX14'][i]+' '+fmt(b[k])).join('   ·   ')
+  }
+ }
+ readout.textContent='Hover for candle closes · Blue EMA20 · Orange EMA50 · Dashed ORH '+fmt(session.orh)+' / ORL '+fmt(session.orl);
+ draw();return draw
+}
+function tradeReview(out,r){
+ const trades=[...r.trades,...(r.invalid_baskets??[])].sort((a,b)=>a.entry.localeCompare(b.entry));
+ const chartBox=node(out,'article','','wide'),header=node(chartBox,'div','','row');
+ node(header,'h2','NIFTY 50 · 5m');
+ node(header,'small','Fill markers · IST · Select a marker to inspect its basket');
+ const selector=node(node(header,'label','Session  '),'select');selector.id='audit-session';
+ const days=[...new Set(trades.map(dayOf))];
+ for(const day of days)node(selector,'option',day);
+ const host=node(chartBox,'div','','chart-scroll'),callout=node(chartBox,'div','','callout');
+ callout.setAttribute('aria-live','polite');
+ const panel=node(out,'details','','wide audit');panel.id='entry-audit';
+ panel.open=true;
+ const box=node(out,'article','','wide'),toolbar=node(box,'div','','row');
+ node(toolbar,'h2','Trades · IST');
+ const filter=node(node(toolbar,'label','Show  '),'select');filter.id='trade-filter';
+ node(filter,'option','All sessions').value='';
+ for(const day of days)node(filter,'option',day);
+ node(box,'p','Select a row for its chart and entry checks. Option prices show fill / reference. NIFTY uses decision closes.');
+ const wrap=node(box,'div','','ledger'),table=node(wrap,'table');table.id='trade-table';
+ const headings=['Date','Basket','Setup','Lots','Entry time','Entry NIFTY','Entry CE','Entry PE','Exit time','Exit NIFTY','Exit CE','Exit PE','Exit reason','Charges + slippage ₹','Net P&L ₹'];
+ const rows=new Map();
+ let redraw=()=>{};
+ charts.push(()=>redraw());
+ function choose(t,expand){
+  if(!t)return;
+  eventDetails(callout,t);auditPanel(panel,t);
+  if(expand)panel.open=true;
+  for(const [trade,row] of rows)row.classList.toggle('selected',trade===t)
+ }
+ function dayView(day,t){
+  selector.value=day;
+  const list=trades.filter(item=>dayOf(item)===day);
+  redraw=sessionChart(host,r.sessions?.find(s=>s.date===day),list,choose);
+  choose(t??list[0],true)
+ }
+ function listTrades(){
+  rows.clear();table.replaceChildren();rowOf(table,headings,'th');
+  for(const t of trades){
+   if(filter.value&&filter.value!==dayOf(t))continue;
+   const costs=t.total_costs??(t.fees!=null&&t.slippage!=null?Number(t.fees)+Number(t.slippage):null);
+   const row=rowOf(table,[
+    dayOf(t),basket(t),setupOf(t),t.lots,
+    clock(t.entry),t.entry_spot,leg(t,'entry','ce'),leg(t,'entry','pe'),
+    clock(t.exit),t.exit_spot,leg(t,'exit','ce'),leg(t,'exit','pe'),
+    nameOf(t.reason),fmt(costs),fmt(t.net_pnl)
+   ]);
+   rows.set(t,row);row.tabIndex=0;
+   row.cells[1].className=tone(t);row.cells[14].className=Number(t.net_pnl)<0?'loss':'gain';
+   row.onclick=()=>{dayView(dayOf(t),t);chartBox.scrollIntoView({block:'start'})};
+   row.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();row.click()}}
+  }
+ }
+ selector.onchange=()=>{if(filter.value){filter.value=selector.value;listTrades()}dayView(selector.value)};
+ filter.onchange=()=>{listTrades();dayView(filter.value||selector.value)};
+ if(days.length){listTrades();dayView(days[0])}
+ else{chartBox.hidden=panel.hidden=box.hidden=true;node(out,'article','No executed trades in this report.','wide')}
+}
+
 let report;
 function showReport(r){
  const data=r.curve;
@@ -132,12 +345,15 @@ function showReport(r){
  !Array.isArray(r.trades)||!r.trades.every(t=>numeric(t.net_pnl)&&['entry','exit','reason'].every(k=>typeof t[k]==='string')))throw Error();
  report=r;charts=[];focusIndex=-1;
  const out=$('output');out.replaceChildren();
+ $('run-info').textContent=r.trade_sessions?.length?
+  [r.trade_sessions[0]+' – '+r.trade_sessions.at(-1),nameOf(r.risk_mode),'₹'+fmt(r.starting_capital_inr)+' starting capital',display(r.slippage_multiplier)+'× slippage'].join('  ·  '):'Local report viewer · INR';
  cards(node(out,'div','','cards'),[['Net P&L',fmt(r.net_pnl),'INR'],['Win rate',fmt(r.win_rate_pct)+'%',r.trades.length+' trades'],['Max drawdown',fmt(r.max_drawdown_pct)+'%','Peak to trough'],['Expectancy',fmt(r.expectancy),'INR per trade']]);
- chart(node(out,'article','','wide'),data,[['equity','Equity ₹',green]],260);
- chart(node(out,'article','','wide'),data,[['drawdown_pct','Drawdown %',red]]);
- const table=node(node(out,'article','','wide'),'table'),head=node(table,'tr');
- for(const title of ['Entry (IST)','Exit (IST)','Exit reason','Net P&L ₹'])node(head,'th',title);
- for(const t of r.trades){const row=node(table,'tr');for(const v of [t.entry,t.exit,t.reason,fmt(t.net_pnl)])node(row,'td',v)}
+ const performance=node(out,'details','','wide audit');performance.id='performance';
+ node(performance,'summary','Equity and drawdown');
+ chart(node(performance,'article','','wide'),data,[['equity','Equity ₹',green]],260);
+ chart(node(performance,'article','','wide'),data,[['drawdown_pct','Drawdown %',red]]);
+ performance.ontoggle=()=>{if(performance.open)charts.forEach(draw=>draw())};
+ tradeReview(out,r)
 }
 $('upload').onchange=async e=>{
  const file=e.target.files[0];if(!file)return;
@@ -150,5 +366,7 @@ function tab(back){
  if(!back)review();else if(report)showReport(report);else charts=[]
 }
 $('inspect').onclick=()=>tab(false);$('results').onclick=()=>tab(true);
-window.onresize=()=>charts.forEach(f=>f());review();
+window.onresize=()=>charts.forEach(f=>f());
+const initialReport=__REPORT__;
+if(initialReport){report=initialReport;tab(true)}else review();
 </script></html>

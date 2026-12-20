@@ -121,19 +121,26 @@ def demo() -> dict:
     return result
 
 
-def render(samples: list[Path]) -> str:
+def render(samples: list[Path], *, report: Path | None = None) -> str:
     """Load chronological T3 files and embed only chart fields."""
     calc = calculator()
     sessions = [market(read_json(path), calc) for path in samples]
-    payload = json.dumps([*sessions, demo()], default=str).replace("<", r"\u003c")
-    return Path(__file__).with_suffix(".html").read_text().replace("__SESSIONS__", payload)
+
+    def encode(value: object) -> str:
+        return json.dumps(value, default=str, allow_nan=False).replace("<", r"\u003c")
+
+    template = Path(__file__).with_suffix(".html").read_text()
+    before, after = template.split("__SESSIONS__")
+    initial = read_json(report) if report else None
+    return before + encode([*sessions, demo()]) + after.replace("__REPORT__", encode(initial))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("samples", nargs="*", type=Path, help="T3 JSON files, oldest first")
+    parser.add_argument("--report", type=Path, help="Open directly on a local replay JSON")
     args = parser.parse_args()
     output = ROOT / "strategy/reports/dashboard.html"
     output.parent.mkdir(exist_ok=True)
-    output.write_text(render(args.samples or [CAPTURE]), encoding="utf-8")
+    output.write_text(render(args.samples or [CAPTURE], report=args.report), encoding="utf-8")
     print(output.as_uri())
