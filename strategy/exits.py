@@ -57,9 +57,11 @@ def evaluate_exit(
     as_of: datetime,
     net_pnl_inr: Decimal | None,
     runner_baseline_inr: Decimal | None = None,
+    stop_pnl_inr: Decimal | None = None,
 ) -> ExitIntent | None:
     """Evaluate a synchronized minute close. None denotes missing liquidation data.
 
+    V2 also requires raw stop P&L since entry or the split.
     Supply net liquidation P&L after costs and slippage once. Missing data takes
     priority, then scheduled square-off, holding deadline, and price thresholds.
     """
@@ -70,6 +72,7 @@ def evaluate_exit(
             as_of=as_of,
             net_pnl_inr=net_pnl_inr,
             runner_baseline_inr=runner_baseline_inr,
+            stop_pnl_inr=stop_pnl_inr,
         )
     now = ensure_ist(as_of)
     if now <= position.entry_fill_time or now.second or now.microsecond:

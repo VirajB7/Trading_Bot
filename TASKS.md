@@ -49,15 +49,14 @@ Track progress here. Always complete one task at a time, run tests, and commit b
   `engine.cli`, `StrategyConfig` and percentage mode stay on v1. The v1 rules
   in SPEC §3 apply except for the following v2 changes.
 
-  - Basket 1 opens two lots per leg. At net −₹1,000 or below, sell both lots.
+  - Basket 1 opens two lots per leg. At a raw loss of −₹1,000 or below, sell both lots.
     A fresh Basket 2 signal requires the usual 15-minute cooldown from the
     final fill and a decision before 14:00. One lot risks ₹500 to target ₹1,000.
     The ₹1,500 daily cap permits re-entry at a settled −₹1,000 and blocks it
     at −₹1,000.01. Never resize to fit.
   - The first two-lot mark at or above +₹3,000 consumes the daily target.
-    Sell one lot of each leg and keep the original pair. Measure −₹500 or
-    +₹1,000 from the retained lot’s net liquidation value at the actual
-    split. No fresh entry follows a target. The ₹1,500 profit floor, daily
+    Sell one lot of each leg and keep the original pair. Measure the −₹500 stop from raw premiums and
+    the +₹1,000 target from net liquidation value at the actual split. No fresh entry follows a target. The ₹1,500 profit floor, daily
     loss cap and account drawdown shutdown remain active. Only the floor is
     deferred during Basket 1 exit transit. A 14:58 target fills at 14:59
     and leaves one lot for 15:00. A first target at 14:59 exits both lots.
@@ -81,3 +80,20 @@ Track progress here. Always complete one task at a time, run tests, and commit b
   **Audit coverage.** Synthetic replay and offline broker tests live in
   [test_v2_replay.py](tests/engine/test_v2_replay.py) and
   [test_v2_execution.py](tests/execution/test_v2_execution.py). T10 validation remains separate.
+
+- [x] **T12 — Raw premium loss limits for v2.** Exclude fees and modeled slippage
+  from basket stops, the daily loss cap and re-entry allowance. Preserve net profit
+  checks, the one-minute delay and adverse fills. Use ₹150 per completed basket
+  in the simplified backtest, including split sales.
+
+  - Use the raw reference prices at the delayed entry open and the current
+    synchronized CE and PE closes. After a partial exit, the runner stop
+    measures movement from the partial sale reference prices. Daily loss
+    includes settled and open raw P&L from the original entry. Re-entry
+    uses settled raw P&L. Profit targets, floor and equity remain net.
+  - Backtests charge ₹75 on entry and ₹75 across all sales, pro rata for
+    split sales. Set `backtest_round_trip_inr=None` for itemized charges.
+    Paper and live retain itemized costs. The delay changes the reference
+    price itself. The separate adverse adjustment remains 0.25% per fill,
+    subject to tick rounding. The daily cap can be exceeded after costs
+    and price movement between decision and settlement.

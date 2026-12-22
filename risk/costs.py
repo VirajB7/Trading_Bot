@@ -10,7 +10,9 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 from models import (
     ZERO,
+    BasketNumber,
     CostBreakdown,
+    ExecutionMode,
     OpenBasketPosition,
     OrderSide,
     StrategyConfig,
@@ -19,6 +21,7 @@ from models import (
     require_non_negative_decimal,
     require_positive_decimal,
 )
+from strategy.v2 import StrategyV2Config
 
 _CRORE = Decimal("10000000")
 
@@ -119,6 +122,7 @@ def estimate_leg(
     reference_price: Decimal,
     tick_size: Decimal,
     quantity: int,
+    split_sale: bool = False,
 ) -> LegEstimate:
     """Model one order from an unslipped quote. A worthless sale returns zero."""
     if type(quantity) is not int or quantity <= 0:
@@ -127,7 +131,20 @@ def estimate_leg(
     adjusted = reference_price + allowance if side is OrderSide.BUY else reference_price - allowance
     price = round_order_price(max(ZERO, adjusted), tick_size, side)
     slip = abs(price - reference_price)
-    charges = leg_charges(config, trade_date, side, price * quantity, slippage_inr=slip * quantity)
+    if (
+        isinstance(config, StrategyV2Config)
+        and config.execution_mode is ExecutionMode.BACKTEST
+        and config.backtest_round_trip_inr is not None
+    ):
+        # Each buy and full exit leg gets 1/4. Two half sales share the exit fee.
+        charges = CostBreakdown(
+            other_charges=config.backtest_round_trip_inr / (8 if split_sale else 4),
+            slippage=slip * quantity,
+        )
+    else:
+        charges = leg_charges(
+            config, trade_date, side, price * quantity, slippage_inr=slip * quantity
+        )
     return LegEstimate(price, slip, charges)
 
 
@@ -164,6 +181,7 @@ def estimate_net_liquidation_pnl(
             reference_price=candle.close,
             tick_size=position.ce_contract.tick_size,
             quantity=position.quantity_per_leg,
+            split_sale=position.basket_number is BasketNumber.FIRST and position.lots == 1,
         )
         for candle in (bar.ce, bar.pe)
     )

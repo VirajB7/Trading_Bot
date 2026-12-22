@@ -37,7 +37,7 @@ def reconcile(result):
 def test_one_basket_two_sales_and_six_fees(rows, price, reason):
     pair(rows, 25000, at(9, 36), [(50, 62), 62, 61, price, price, price])
     pair(rows, 25100, at(10, 1), [50, 60, 60, 60])
-    result = replay(rows, V2)
+    result = replay(rows, replace(V2, backtest_round_trip_inr=None))
     report = reconcile(result)
     (trade,) = result.baskets
     sale = trade.partial_exit
@@ -67,9 +67,9 @@ def test_one_basket_two_sales_and_six_fees(rows, price, reason):
     assert report["trades"][0]["entry_audit"]["planned_risk"] == "1000"
 
 
-@pytest.mark.parametrize("settled,allowed", [(48, True), (47, False)])
+@pytest.mark.parametrize("settled,allowed", [(47, True), (46, False)])
 def test_loss_reentry_uses_actual_settlement_and_fresh_signal(rows, settled, allowed):
-    pair(rows, 25000, at(9, 36), [(50, 47), 47, settled])
+    pair(rows, 25000, at(9, 36), [(50, 46), 46, settled])
     pair(rows, 25100, at(10, 1), [50, 58, 58, 58])
     result = replay(rows, V2)
     reconcile(result)
@@ -77,7 +77,11 @@ def test_loss_reentry_uses_actual_settlement_and_fresh_signal(rows, settled, all
     assert first.exit_reason is ExitReason.BASKET_STOP_LOSS
     assert first.exit_fill.ce_fill.lots == first.exit_fill.pe_fill.lots == 2
     assert not result.sessions[0].daily_target_hit
+    assert first.non_slippage_costs_inr == 150
+    assert first.premium_pnl_inr == 300 * (settled - 50)
+    assert first.net_pnl_inr < -1000
     if allowed:
+        assert result.baskets[1].non_slippage_costs_inr == 150
         second = result.baskets[1].position
         assert second.entry_decision_time == at(10, 0) >= first.exit_fill.fill_time + 15 * MINUTE
         assert second.ce_contract.strike == 25100
@@ -123,7 +127,7 @@ def test_missing_pe_preserves_only_settled_sales(rows, missing):
         assert sale.realized_pnl_inr == trade.net_pnl_inr > 0
         assert D(report["invalid_baskets"][0]["settled_net_pnl"]) == sale.realized_pnl_inr
         costs = sale.original.entry_fill.combined_charges.half() + sale.fill.combined_charges
-        assert costs.brokerage == 60 and costs.slippage == trade.total_slippage_inr
+        assert costs.statutory_and_brokerage == 75 and costs.slippage == trade.total_slippage_inr
         assert costs.statutory_and_brokerage == trade.non_slippage_costs_inr
 
 
@@ -179,3 +183,29 @@ def test_v1_unchanged_and_percentage_is_v1_only(rows):
         assert trade.partial_exit is None and trade.exit_fill.ce_fill.lots == 2
         assert trade.exit_reason is ExitReason.DAILY_PROFIT_TARGET
         assert "partial_exit" not in result.report()["trades"][0]
+
+
+def test_raw_stop_ignores_fees_and_models_delay_and_slippage_separately(rows):
+    # -900 raw with >1,000 net loss must hold. -1,200 triggers one minute later.
+    pair(rows, 25000, at(9, 36), [(50, 47), 46, 46, 47])
+    result = replay(rows, V2)
+    report = reconcile(result)
+    (trade,) = result.baskets
+    assert result.marks[0].pnl < -1000 and result.marks[0].stop_pnl == -900
+    assert trade.exit_decision_time == at(9, 38) and trade.exit_fill.fill_time == at(9, 39)
+    assert D(report["trades"][0]["stop_pnl_at_decision"]) == -1200
+    assert trade.premium_pnl_inr == -900 and trade.total_slippage_inr > 0
+    assert trade.net_pnl_inr == -900 - 150 - trade.total_slippage_inr
+
+
+def test_runner_stop_from_split_reference_and_single_flat_fee(rows):
+    pair(rows, 25000, at(9, 36), [(50, 62), 62, 61, 58, 57, 57, 57])
+    result = replay(rows, V2)
+    report = reconcile(result)
+    (trade,) = result.baskets
+    assert trade.exit_decision_time == at(9, 41)
+    assert trade.partial_exit.premium_pnl_inr == 1650
+    assert D(report["trades"][0]["stop_pnl_at_decision"]) == -600
+    assert trade.non_slippage_costs_inr == 150
+    assert trade.premium_pnl_inr == 2700
+    assert trade.net_pnl_inr == 2700 - 150 - trade.total_slippage_inr

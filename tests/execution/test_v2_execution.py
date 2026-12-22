@@ -31,11 +31,15 @@ def split():
     original = broker.execute_entry(intent(), snapshot())
     decision = ENTRY + MINUTE
     assert (
-        broker.risk.monitor(broker.state, as_of=decision, open_net_pnl_inr=D(3000))
+        broker.risk.monitor(
+            broker.state, as_of=decision, open_net_pnl_inr=D(3000), open_premium_pnl_inr=D(3400)
+        )
         is ExitReason.DAILY_PROFIT_TARGET
     )
     assert broker.state.daily_target_hit
-    order = evaluate_exit(original, CONFIG, as_of=decision, net_pnl_inr=D(3000))
+    order = evaluate_exit(
+        original, CONFIG, as_of=decision, net_pnl_inr=D(3000), stop_pnl_inr=D(3400)
+    )
     assert broker.execute_exit(order, snapshot(decision + MINUTE, D(63), D(61))) is None
     return broker
 
@@ -70,11 +74,24 @@ def test_partial_cash_basis_and_final_close(delta):
     assert state.remaining_risk_budget(CONFIG) == 0
     mark = sale.runner_baseline_inr + delta
     now = sale.fill.fill_time + MINUTE
-    assert broker.risk.monitor(state, as_of=now, open_net_pnl_inr=mark) is None
+    assert (
+        broker.risk.monitor(
+            state,
+            as_of=now,
+            open_net_pnl_inr=mark,
+            open_premium_pnl_inr=sale.premium_pnl_inr + delta,
+        )
+        is None
+    )
     assert account.equity_inr == D(100000) + state.realized_pnl_inr + mark
     assert account.equity_inr == account.available_cash_inr + pos.entry_cash_outflow_inr + mark
     order = evaluate_exit(
-        pos, CONFIG, as_of=now, net_pnl_inr=mark, runner_baseline_inr=sale.runner_baseline_inr
+        pos,
+        CONFIG,
+        as_of=now,
+        net_pnl_inr=mark,
+        stop_pnl_inr=delta,
+        runner_baseline_inr=sale.runner_baseline_inr,
     )
     end = now + MINUTE
     result = broker.execute_exit(order, snapshot(end, D(65), D(60)))
@@ -243,3 +260,29 @@ def test_paper_keeps_the_original_entry_and_never_submits_to_transport():
     assert result.closed.partial_exit.fill == reduced.fill
     assert broker.state.realized_pnl_inr == result.closed.net_pnl_inr
     assert transport.calls == []
+
+
+def test_v2_daily_loss_only_latches_on_raw_loss_but_equity_is_net():
+    broker = executor(CONFIG)
+    broker.execute_entry(intent(), snapshot())
+    risk, state = broker.risk, broker.state
+    assert (
+        risk.monitor(
+            state,
+            as_of=ENTRY + MINUTE,
+            open_net_pnl_inr=D(-1800),
+            open_premium_pnl_inr=D("-1499.99"),
+        )
+        is None
+    )
+    assert risk.account.equity_inr == D(98200) and not state.session_locked
+    assert (
+        risk.monitor(
+            state,
+            as_of=ENTRY + 2 * MINUTE,
+            open_net_pnl_inr=D(-1801),
+            open_premium_pnl_inr=D("-1500"),
+        )
+        is ExitReason.DAILY_LOSS_LIMIT
+    )
+    assert state.session_locked

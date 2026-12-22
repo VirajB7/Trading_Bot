@@ -65,7 +65,7 @@ def runner() -> OpenBasketPosition:
 )
 def test_two_lot_decision(pnl, reason, lots):
     pos = position()
-    order = evaluate_v2_exit(pos, CONFIG, as_of=NOW, net_pnl_inr=D(pnl))
+    order = evaluate_v2_exit(pos, CONFIG, as_of=NOW, net_pnl_inr=D(pnl), stop_pnl_inr=D(pnl))
     if reason is None:
         assert order is None
         return
@@ -96,6 +96,7 @@ def test_runner_uses_change_since_partial_fill(delta, reason):
         CONFIG,
         as_of=NOW,
         net_pnl_inr=baseline + D(delta),
+        stop_pnl_inr=D(delta),
         runner_baseline_inr=baseline,
     )
     if reason is None:
@@ -119,7 +120,9 @@ def test_end_of_day_never_leaves_a_lot_open(pnl, reason):
 @pytest.mark.parametrize("pnl", [D("-500"), D("1000")])
 def test_fresh_one_lot_entry_uses_its_own_pnl(pnl):
     pos = position(BasketNumber.SECOND)
-    order = evaluate_v2_exit(pos, CONFIG, as_of=pos.entry_fill_time + MINUTE, net_pnl_inr=pnl)
+    order = evaluate_v2_exit(
+        pos, CONFIG, as_of=pos.entry_fill_time + MINUTE, net_pnl_inr=pnl, stop_pnl_inr=pnl
+    )
     assert order.lots == 1 and order.quantity_per_leg == 75
     assert order.reason is (
         ExitReason.BASKET_STOP_LOSS if pnl < 0 else ExitReason.BASKET_TAKE_PROFIT
@@ -138,3 +141,31 @@ def test_no_lookahead_or_float_marks():
         evaluate_v2_exit(pos, CONFIG, as_of=pos.entry_fill_time, net_pnl_inr=D(3000))
     with pytest.raises(TypeError):
         evaluate_v2_exit(pos, CONFIG, as_of=NOW, net_pnl_inr=3000.0)
+
+
+@pytest.mark.parametrize(
+    "pos,net,raw,baseline",
+    [
+        (position(), "-1002.90", "-611", None),
+        (position(BasketNumber.SECOND), "-521.40", "-286", None),
+        (runner(), "999", "-499.99", D(1500)),
+        (position(), "2999", "3300", None),
+    ],
+)
+def test_costs_do_not_trigger_a_stop_and_raw_gains_do_not_trigger_profit(pos, net, raw, baseline):
+    assert (
+        evaluate_v2_exit(
+            pos,
+            CONFIG,
+            as_of=pos.entry_fill_time + MINUTE,
+            net_pnl_inr=D(net),
+            stop_pnl_inr=D(raw),
+            runner_baseline_inr=baseline,
+        )
+        is None
+    )
+
+
+def test_net_mark_alone_is_never_used_as_v2_stop_basis():
+    with pytest.raises(TypeError, match="stop_pnl_inr"):
+        evaluate_v2_exit(position(), CONFIG, as_of=NOW, net_pnl_inr=D(-1100))

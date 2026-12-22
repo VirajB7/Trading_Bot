@@ -140,11 +140,22 @@ class _Replay:
         )
         pnl = estimate_net_liquidation_pnl(position, bar, self.config, as_of=now)
         partial = state.partial_exit
+        stop_pnl = premium = None
         if pnl is not None:
+            if self.config.raw_loss_limits:
+                assert bar.ce and bar.pe
+                premium = (
+                    bar.ce.close + bar.pe.close
+                ) * position.quantity_per_leg - position.entry_fill.total_reference_value
+                stop_pnl = premium - (partial.premium_pnl_inr if partial else ZERO)
             cumulative = pnl + (partial.realized_pnl_inr if partial else ZERO)
-            self.marks.append(Mark(now, position.basket_number, cumulative))
+            self.marks.append(Mark(now, position.basket_number, cumulative, stop_pnl=stop_pnl))
             reason = self.risk.monitor(
-                state, as_of=now, open_net_pnl_inr=pnl, exit_pending=exit_pending
+                state,
+                as_of=now,
+                open_net_pnl_inr=pnl,
+                open_premium_pnl_inr=premium,
+                exit_pending=exit_pending,
             )
             if reason is not None and not (
                 isinstance(self.config, StrategyV2Config)
@@ -164,6 +175,7 @@ class _Replay:
             self.config,
             as_of=now,
             net_pnl_inr=pnl,
+            stop_pnl_inr=stop_pnl,
             runner_baseline_inr=partial.runner_baseline_inr if partial else None,
         )
 
@@ -208,7 +220,12 @@ class _Replay:
         baseline = partial.runner_baseline_inr
         self.marks.append(Mark(now, runner.basket_number, state.current_daily_pnl(baseline)))
         if state.session_locked or self.risk.account.account_shutdown:
-            reason = self.risk.monitor(state, as_of=now, open_net_pnl_inr=baseline)
+            reason = self.risk.monitor(
+                state,
+                as_of=now,
+                open_net_pnl_inr=baseline,
+                open_premium_pnl_inr=partial.premium_pnl_inr,
+            )
             assert reason is not None
             return replace(order, reason=reason, decision_time=now)
         if now.time() == self.config.square_off_trigger_time:

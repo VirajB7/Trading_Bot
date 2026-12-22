@@ -6,6 +6,7 @@ from execution.session import Intent, Session, basket_id, modeled_fill
 from models import (
     BasketFill,
     BasketIntent,
+    BasketNumber,
     ClosedBasketResult,
     DailySessionState,
     ExecutionMode,
@@ -69,6 +70,9 @@ class BacktestExecutor(Session):
             when,
             f"bt-{basket_id(intent)}-{intent.side.value}"
             + ("-runner" if self.state.partial_exit else ""),
+            split_sale=isinstance(intent, ExitIntent)
+            and source.basket_number is BasketNumber.FIRST
+            and intent.lots == 1,
         )
 
     def execute_entry(

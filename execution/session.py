@@ -36,6 +36,8 @@ def modeled_fill(
     prices: tuple[Decimal, Decimal],
     when: datetime,
     stream_id: str,
+    *,
+    split_sale: bool = False,
 ) -> BasketFill:
     """Model both legs from unadjusted quotes. Never use a candle's high or low."""
     legs = []
@@ -47,6 +49,7 @@ def modeled_fill(
             reference_price=price,
             tick_size=contract.tick_size,
             quantity=intent.quantity_per_leg,
+            split_sale=split_sale,
         )
         legs.append(
             LegFill(
@@ -147,7 +150,10 @@ class Session:
         self.state.open_basket = runner
         self.state.partial_exit = partial
         self.risk.monitor(
-            self.state, as_of=fill.fill_time, open_net_pnl_inr=partial.runner_baseline_inr
+            self.state,
+            as_of=fill.fill_time,
+            open_net_pnl_inr=partial.runner_baseline_inr,
+            open_premium_pnl_inr=partial.premium_pnl_inr,
         )
 
     def _close(self, intent: ExitIntent, fill: BasketFill | None) -> ClosedBasketResult | None:

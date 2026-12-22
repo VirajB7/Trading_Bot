@@ -127,6 +127,24 @@ Example under modeled fills: first basket earns ₹3,000; the second risks ₹75
 
 In percentage mode, skip entries whose calculated risk exceeds available daily allowance. Do not silently tighten their percentage stop.
 
+### Strategy v2 exception (fixed INR, opt-in)
+
+The v1 rules above remain the CLI defaults. For v2, measure the ₹1,000
+two-lot stop, ₹500 single-lot stop and ₹1,500 daily loss limit in raw
+premium P&L. Multiply the change in the combined CE and PE reference
+prices by quantity per leg. Measure a retained lot’s stop from the
+partial fill. Measure daily loss from each basket’s original entry and
+combine settled sales with the open quantity. A fresh one-lot Basket 2
+needs ₹500 of remaining raw daily budget after the first basket settles.
+
+The first +₹3,000 net target sells one lot on both legs and disables
+further entries. The runner targets a +₹1,000 net change from the split.
+A fresh Basket 2 targets +₹1,000 net. Keep the floor on net daily P&L and
+measure drawdown on net account equity. Preserve the one-minute delay and adverse
+fills from §4. For v2 backtests only, the default ₹150 round-trip charge
+replaces the itemized fees for a complete basket of either size, even with
+two sales. Report fees and slippage once in net results.
+
 ## 4. Free API, data, and execution assumptions
 
 ### Broker/data source: FYERS Standard

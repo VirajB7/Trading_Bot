@@ -137,6 +137,7 @@ class RiskManager:
         *,
         as_of: datetime,
         open_net_pnl_inr: Decimal | None = None,
+        open_premium_pnl_inr: Decimal | None = None,
         exit_pending: bool = False,
     ) -> ExitReason | None:
         """Enforce account and daily limits before evaluating basket-only exits.
@@ -144,6 +145,7 @@ class RiskManager:
         Available cash must reflect settled fills. While open, restore the
         entry debit before adding net P&L, which already includes both sides'
         costs. Realized results are already in cash. Never compound prior marks.
+        V2 needs raw movement from entry for the entire remaining quantity.
         During Basket 1 exit transit, defer only the profit floor to settlement.
         """
         now = ensure_ist(as_of)
@@ -151,7 +153,7 @@ class RiskManager:
             raise ValueError("Mark outside trading session")
         position = state.open_basket
         if position is None:
-            if open_net_pnl_inr is not None:
+            if open_net_pnl_inr is not None or open_premium_pnl_inr is not None:
                 raise ValueError("Unexpected open P&L while flat")
             unrealized = ZERO
             equity = self.account.available_cash_inr
@@ -166,6 +168,7 @@ class RiskManager:
         daily_event = self._daily_event(
             state,
             state.current_daily_pnl(unrealized),
+            open_premium=open_premium_pnl_inr,
             defer_floor=exit_pending and position is not None and state.baskets_entered == 1,
         )
         self.account.equity_inr = equity
@@ -174,7 +177,12 @@ class RiskManager:
         return daily_event
 
     def _daily_event(
-        self, state: DailySessionState, daily: Decimal, *, defer_floor: bool = False
+        self,
+        state: DailySessionState,
+        daily: Decimal,
+        *,
+        open_premium: Decimal | None = None,
+        defer_floor: bool = False,
     ) -> ExitReason | None:
         """Latch daily limits even if the same mark also shuts down the account."""
         if state.session_locked:
@@ -184,7 +192,12 @@ class RiskManager:
                 ShutdownReason.INCOMPLETE_FILL_RECONCILIATION: ExitReason.INCOMPLETE_FILL_SHUTDOWN,
             }.get(state.lock_reason)
         config = self.config
-        if daily <= -config.daily_loss_limit_inr:
+        loss_basis = daily
+        if config.raw_loss_limits:
+            loss_basis = state.realized_premium_pnl_inr
+            if state.open_basket is not None:
+                loss_basis += require_decimal(open_premium, "open_premium_pnl_inr")
+        if loss_basis <= -config.daily_loss_limit_inr:
             _lock(state, ShutdownReason.DAILY_LOSS_LIMIT)
             return ExitReason.DAILY_LOSS_LIMIT
         if state.daily_target_hit:

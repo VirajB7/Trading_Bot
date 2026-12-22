@@ -181,6 +181,10 @@ function eventDetails(box,t){
  for(const k of ['entry','exit']){
   rowOf(tab,[k==='entry'?'Entry':'Exit',t[k+'_decision'],t[k],t[k+'_spot'],t[k+'_spot_fill_open'],leg(t,k,'ce'),leg(t,k,'pe')])
  }
+ if(t.premium_pnl!=null){
+  const basis=t.partial_exit?'Raw runner change since split':'Raw CE + PE change since entry';
+  node(box,'p',basis+' at decision ₹'+fmt(t.stop_pnl_at_decision)+' · Stop −₹'+fmt(t.partial_exit?t.partial_exit.runner_stop:t.planned_risk)+' · Whole basket before costs ₹'+fmt(t.premium_pnl));
+ }
  node(box,'p',nameOf(t.reason)+' · Net ₹'+fmt(t.net_pnl)+' · Fees ₹'+fmt(t.fees)+' · Slippage ₹'+fmt(t.slippage)+(t.detail?' · '+t.detail:''))
 }
 function auditPanel(panel,t){
@@ -348,6 +352,10 @@ function showReport(r){
  $('run-info').textContent=r.trade_sessions?.length?
   [r.trade_sessions[0]+' – '+r.trade_sessions.at(-1),nameOf(r.risk_mode),'₹'+fmt(r.starting_capital_inr)+' starting capital',display(r.slippage_multiplier)+'× slippage'].join('  ·  '):'Local report viewer · INR';
  cards(node(out,'div','','cards'),[['Net P&L',fmt(r.net_pnl),'INR'],['Win rate',fmt(r.win_rate_pct)+'%',r.trades.length+' trades'],['Max drawdown',fmt(r.max_drawdown_pct)+'%','Peak to trough'],['Expectancy',fmt(r.expectancy),'INR per trade']]);
+ if(r.loss_basis==='raw_premium'){
+  const fee=r.round_trip_inr!=null?'₹'+fmt(r.round_trip_inr)+' per basket':'Itemized charges';
+  node(out,'p','V2 · Raw CE + PE stops and daily loss cap · Net profit targets · '+fee+' · Slippage included in net results','wide');
+ }
  const performance=node(out,'details','','wide audit');performance.id='performance';
  node(performance,'summary','Equity and drawdown');
  chart(node(performance,'article','','wide'),data,[['equity','Equity ₹',green]],260);

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime, time
 from decimal import Decimal
+from typing import ClassVar
 
 from models import (
     BasketNumber,
@@ -13,6 +14,7 @@ from models import (
     StrategyConfig,
     ensure_ist,
     require_decimal,
+    require_non_negative_decimal,
 )
 
 
@@ -20,6 +22,8 @@ from models import (
 class StrategyV2Config(StrategyConfig):
     """Fixed-INR settings for the T11 strategy, independent of v1 defaults."""
 
+    raw_loss_limits: ClassVar[bool] = True
+    backtest_round_trip_inr: Decimal | None = Decimal("150")
     first_basket_risk_inr: Decimal = Decimal("1000")
     second_basket_risk_inr: Decimal = Decimal("500")
     allow_second_after_target: bool = False
@@ -29,6 +33,8 @@ class StrategyV2Config(StrategyConfig):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        if self.backtest_round_trip_inr is not None:
+            require_non_negative_decimal(self.backtest_round_trip_inr, "backtest_round_trip_inr")
         if self.risk_mode is not RiskMode.FIXED_INR:
             raise ValueError("Strategy v2 requires fixed_inr")
         if (self.first_basket_lots, self.second_basket_lots) != (2, 1):
@@ -38,7 +44,7 @@ class StrategyV2Config(StrategyConfig):
 
 
 def fixed_limits_v2(config: StrategyV2Config, number: BasketNumber) -> tuple[Decimal, Decimal]:
-    """Return positive net stop and target amounts for a new entry."""
+    """Return positive raw stop and net target amounts for a new entry."""
     if config.risk_mode is not RiskMode.FIXED_INR:
         raise ValueError("Strategy v2 requires fixed_inr")
     if number is BasketNumber.FIRST:
@@ -53,9 +59,12 @@ def evaluate_v2_exit(
     as_of: datetime,
     net_pnl_inr: Decimal | None,
     runner_baseline_inr: Decimal | None = None,
+    stop_pnl_inr: Decimal | None = None,
 ) -> ExitIntent | None:
     """Evaluate one completed minute after checking account and daily hard limits.
 
+    stop_pnl_inr is the raw premium movement since entry or the partial sale,
+    multiplied by current quantity. Only this value can trigger a basket stop.
     net_pnl_inr covers only the still-open lots, net of their allocated entry
     charges and estimated exit costs. A retained lot needs its net liquidation
     value at the partial fill as a fixed baseline. A new entry has no baseline.
@@ -86,7 +95,7 @@ def evaluate_v2_exit(
         reason = ExitReason.EOD_SQUARE_OFF
     else:
         pnl = net_pnl_inr if runner_baseline_inr is None else net_pnl_inr - runner_baseline_inr
-        if pnl <= -risk:
+        if require_decimal(stop_pnl_inr, "stop_pnl_inr") <= -risk:
             reason = ExitReason.BASKET_STOP_LOSS
         elif pnl < target:
             return None

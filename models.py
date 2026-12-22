@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum, StrEnum
+from typing import ClassVar
 from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -603,6 +604,11 @@ class BasketFill:
         return max(times)
 
     @property
+    def total_reference_value(self) -> Decimal:
+        """Raw CE + PE premium times quantity, before adverse fill adjustments."""
+        return sum((leg.reference_value for leg in (self.ce_fill, self.pe_fill) if leg), ZERO)
+
+    @property
     def total_gross_value(self) -> Decimal:
         """Combined notional premium at actual fill prices."""
         total = ZERO
@@ -747,6 +753,11 @@ class PartialExit:
         if self.realized_pnl_inr != net or self.runner_baseline_inr != net:
             raise ValueError("Partial P&L and runner baseline must match the net one-lot sale")
 
+    @property
+    def premium_pnl_inr(self) -> Decimal:
+        """Raw P&L on the sold half, also the runner's raw baseline."""
+        return self.fill.total_reference_value - self.original.entry_fill.total_reference_value / 2
+
     def runner_position(self, risk: Decimal, target: Decimal) -> OpenBasketPosition:
         """Allocate half of each original buy to the retained lot, preserving order IDs."""
 
@@ -839,11 +850,22 @@ class ClosedBasketResult:
         elif not self.invalidation_reason:
             raise ValueError("Invalidated ClosedBasketResult requires invalidation_reason")
 
+    @property
+    def premium_pnl_inr(self) -> Decimal:
+        """Raw realized movement across all settled sales, excluding any voided lot."""
+        if self.exit_fill is None:
+            return self.partial_exit.premium_pnl_inr if self.partial_exit else ZERO
+        sales = self.exit_fill.total_reference_value
+        if self.partial_exit:
+            sales += self.partial_exit.fill.total_reference_value
+        return sales - self.position.entry_fill.total_reference_value
+
 
 @dataclass(frozen=True)
 class StrategyConfig:
     """Immutable configuration matching SPEC.md Section 3 defaults."""
 
+    raw_loss_limits: ClassVar[bool] = False
     starting_capital_inr: Decimal
     execution_mode: ExecutionMode = ExecutionMode.BACKTEST
     risk_mode: RiskMode = RiskMode.FIXED_INR
@@ -968,20 +990,33 @@ class DailySessionState:
         ):
             raise ValueError("Session does not match retained Basket 1 lot")
 
+    @property
+    def realized_premium_pnl_inr(self) -> Decimal:
+        """Reconstruct raw settlement from frozen fills, never from modeled slippage."""
+        if self.partial_exit:
+            return self.partial_exit.premium_pnl_inr
+        if not self.closed_baskets:
+            # A seeded balance without any fills has no recorded cost adjustments.
+            return self.realized_pnl_inr
+        return sum((result.premium_pnl_inr for result in self.closed_baskets), ZERO)
+
     def current_daily_pnl(self, unrealized_net_pnl: Decimal = ZERO) -> Decimal:
         """Combined realized P&L and open basket net liquidation P&L."""
         require_decimal(unrealized_net_pnl, "unrealized_net_pnl")
         return self.realized_pnl_inr + unrealized_net_pnl
 
     def remaining_risk_budget(self, config: StrategyConfig) -> Decimal:
-        """Maximum planned net loss permitted for a new entry under current daily state."""
+        """Remaining loss allowance on the configured basis."""
         if self.session_locked:
             return ZERO
         if self.daily_target_hit:
             if not config.allow_second_after_target:
                 return ZERO
             return max(ZERO, self.realized_pnl_inr - config.post_target_profit_floor_inr)
-        return max(ZERO, self.realized_pnl_inr + config.daily_loss_limit_inr)
+        realized = (
+            self.realized_premium_pnl_inr if config.raw_loss_limits else self.realized_pnl_inr
+        )
+        return max(ZERO, realized + config.daily_loss_limit_inr)
 
 
 @dataclass

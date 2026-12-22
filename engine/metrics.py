@@ -297,6 +297,7 @@ class Mark:
     number: BasketNumber
     pnl: Decimal
     settled: bool = False
+    stop_pnl: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -418,6 +419,7 @@ class ReplayResult:
         sessions = {s.day: s.report() for s in self.session_audits}
         opens = {b.timestamp: b.open for s in self.session_audits for b in s.events}
         closes = {b.close_time: b.close for s in self.session_audits for b in s.events}
+        stops = {(m.when, m.number): m.stop_pnl for m in self.marks if m.stop_pnl is not None}
         for result in self.baskets:
             pos = result.position
             day = pos.entry_fill_time.date()
@@ -447,6 +449,11 @@ class ReplayResult:
                 "planned_risk": format(pos.planned_risk_inr, "f"),
                 "planned_target": format(pos.planned_target_inr, "f"),
             }
+            if self.config.raw_loss_limits:
+                row["premium_pnl"] = _price(result.premium_pnl_inr)
+                row["stop_pnl_at_decision"] = _price(
+                    stops.get((result.exit_decision_time, pos.basket_number))
+                )
             partial = result.partial_exit
             if partial:
                 row["partial_exit"] = {
@@ -456,6 +463,7 @@ class ReplayResult:
                     "quantity_per_leg": pos.ce_contract.lot_size,
                     "realized_pnl": _price(partial.realized_pnl_inr),
                     "runner_baseline": _price(partial.runner_baseline_inr),
+                    "runner_stop": _price(self.config.second_basket_risk_inr),
                     **_leg_prices("partial", partial.fill),
                 }
                 row["exit_lots"] = 1 if result.exit_fill else 0
@@ -501,6 +509,8 @@ class ReplayResult:
             **(
                 {
                     "strategy": "v2",
+                    "loss_basis": "raw_premium",
+                    "round_trip_inr": _price(self.config.backtest_round_trip_inr),
                     "available_cash_inr": _price(self.account.available_cash_inr),
                     "equity_inr": _price(self.account.equity_inr),
                 }
