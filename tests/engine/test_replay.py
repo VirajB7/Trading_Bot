@@ -218,7 +218,8 @@ def test_first_target_in_transit_dip_does_not_block_guarded_reentry(rows):
 def test_first_exit_in_transit_still_monitors_loss_and_drawdown(rows, capital, dip, lock, shutdown):
     pair(rows, 25000, at(9, 36), [(50, 61), dip, 61])
     pair(rows, 25100, at(10, 1), [50, 63, 63, 63])
-    result = replay(rows, replace(CONFIG, starting_capital_inr=D(capital)))
+    config = replace(CONFIG, starting_capital_inr=D(capital), max_account_drawdown_pct=D("0.05"))
+    result = replay(rows, config)
     (state,) = result.sessions
     (trade,) = result.baskets
     assert trade.exit_reason is ExitReason.DAILY_PROFIT_TARGET and trade.net_pnl_inr >= 3000
@@ -279,7 +280,8 @@ def test_target_gap_blocks_second_without_resizing(rows):
 def test_drawdown_precedes_daily_loss_and_persists(rows):
     for day in (DAY, DAYS[5]):
         pair(rows, 25000, at(9, 36, day), [(50, 30), 50, 50])
-    result = replay(rows, days=(DAY, DAYS[5]))
+    config = replace(CONFIG, max_account_drawdown_pct=D("0.05"))
+    result = replay(rows, config, days=(DAY, DAYS[5]))
     (trade,) = result.baskets
     assert trade.exit_reason is ExitReason.ACCOUNT_DRAWDOWN
     assert result.account.shutdown_at == at(9, 37)

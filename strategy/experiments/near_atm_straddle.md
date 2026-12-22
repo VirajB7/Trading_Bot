@@ -53,7 +53,7 @@ Assume an open of 25,400 and listed strikes spaced 50 points apart.
   later signal based on which prices are cached.
 - Monitor combined net liquidation P&L at synchronized one-minute closes.
   Close both legs at **−₹1,500 or below** or **+₹3,000 or above**. Keep
-  the daily limits and 5% account drawdown shutdown. Thresholds trigger
+  the daily limits and 25% account drawdown shutdown. Thresholds trigger
   decisions and actual modeled fills can differ.
 - Otherwise trigger at **14:59 for a 15:00 IST exit**. No one-hour exit or
   overnight holding. Use `with_three_pm_exit` and `max_baskets_per_day=1`

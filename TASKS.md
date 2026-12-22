@@ -18,7 +18,7 @@ Track progress here. Always complete one task at a time, run tests, and commit b
 > **Checkpoint A (Antigravity Review):** Audit `data/` and `strategy/` `git diff` against `SPEC.md` (lookahead bias, warmup carryover, fixed-strike preservation, missing-price invalidation).
 
 ## Phase 3: Risk, Execution & Replay Engine (Antigravity)
-- [x] **T7 (Antigravity — `risk/`):** Implement date-effective FYERS fee/tax calculator (`₹20/executed leg`, STT, exchange, GST, stamp, SEBI), adverse slippage model (`max(1 tick, 0.25%)` + 2x stress mode), cash check, daily P&L / target (`+₹3,000`) / profit-floor (`+₹1,500`) / loss-limit (`-₹1,500`) state machine, and 5% persistent drawdown shutdown.
+- [x] **T7 (Antigravity — `risk/`):** Implement date-effective FYERS fee/tax calculator (`₹20/executed leg`, STT, exchange, GST, stamp, SEBI), adverse slippage model (`max(1 tick, 0.25%)` + 2x stress mode), cash check, daily P&L / target (`+₹3,000`) / profit-floor (`+₹1,500`) / loss-limit (`-₹1,500`) state machine, and persistent drawdown shutdown.
 - [x] **T8 (Antigravity — `execution/`):** Implement simulated 1m-delay backtest executor (and 15:14 trigger -> 15:15 square-off) plus FYERS `place_multileg_order` live/paper adapter with incomplete/mismatched fill cancellation, flatten, and session shutdown.
 - [x] **T9 (Antigravity — `engine/`):** Build chronological replay engine combining `data/` -> `strategy/` -> `risk/` -> `execution/`, enforcing chronological 75%/25% split, fixed vs percentage mode comparison, and acceptance report metrics.
 
@@ -26,6 +26,8 @@ Track progress here. Always complete one task at a time, run tests, and commit b
 
 ## Phase 4: Preliminary Validation & Acceptance
 - [ ] **T10 (Both):** Run in-sample (first 75% chronological) sanity validation, stress-test `2x` slippage, verify acceptance report, then run a single untouched out-of-sample evaluation on the final 25%.
+
+  - [x] Set the default account shutdown to 25% drawdown from peak equity. Keep daily limits unchanged.
 
   **T10 exit revision — Codex:** Use `strategy.exits.with_three_pm_exit(config)` for both baskets. Tested on the first 16 training sessions. The full replay and holdout remain pending. **Antigravity handoff:** Align the shared defaults in `models.py` and the old deadline expectations in engine/execution tests and docs. The 345-minute span from 09:15 through 15:00 keeps the required positive deadline beyond every eligible holding period.
 

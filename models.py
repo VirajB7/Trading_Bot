@@ -763,7 +763,7 @@ class StrategyConfig:
     max_holding_minutes: int = 60
     square_off_trigger_time: time = time(15, 14)
     square_off_time: time = time(15, 15)
-    max_account_drawdown_pct: Decimal = Decimal("0.05")
+    max_account_drawdown_pct: Decimal = Decimal("0.25")
 
     # Execution & cost model
     brokerage_per_leg_order_inr: Decimal = Decimal("20")

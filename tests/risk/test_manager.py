@@ -261,19 +261,19 @@ def test_drawdown_from_open_peak_persists_across_days_and_restart(tmp_path):
     account.available_cash_inr = manager.account.available_cash_inr
     manager = RiskManager(CONFIG, account, checkpoint_path=path)
     assert account.high_water_mark_inr == 102000
-    manager.monitor(state, as_of=peak + MINUTE, open_net_pnl_inr=D("-3099.99"))
+    manager.monitor(state, as_of=peak + MINUTE, open_net_pnl_inr=D("-23499.99"))
     assert not account.account_shutdown
     breach = peak + 2 * MINUTE
     assert (
-        manager.monitor(state, as_of=breach, open_net_pnl_inr=D(-3100))
+        manager.monitor(state, as_of=breach, open_net_pnl_inr=D(-23500))
         is ExitReason.ACCOUNT_DRAWDOWN
     )
-    assert account.drawdown_pct == D("0.05")
+    assert account.drawdown_pct == D("0.25")
     assert account.shutdown_reason is ShutdownReason.ACCOUNT_DRAWDOWN
     assert state.lock_reason is ShutdownReason.DAILY_LOSS_LIMIT
     with pytest.raises(ValueError, match="Flatten"):
         manager.operator_reset(state)
-    settle(manager, state, D(-3200), breach + MINUTE)
+    settle(manager, state, D(-23600), breach + MINUTE)
     assert account.shutdown_at == breach
     tomorrow = DailySessionState(DAY + NEXT_DAY)
     order = replace(intent(), decision_time=FIRST + NEXT_DAY)
@@ -292,7 +292,7 @@ def test_drawdown_from_open_peak_persists_across_days_and_restart(tmp_path):
 
 def test_drawdown_independent_of_daily_stop_and_reset_rebases_peak(manager):
     account = manager.account
-    account.high_water_mark_inr = D(105000)
+    account.high_water_mark_inr = D(133000)
     state = DailySessionState(DAY)
     enter(manager, state)
     assert manager.monitor(state, as_of=FIRST + 2 * MINUTE, open_net_pnl_inr=D(-250)) is (
@@ -388,7 +388,7 @@ def test_failed_durable_reset_keeps_trading_disabled(tmp_path, monkeypatch):
     path = tmp_path / "account.json"
     account = AccountState.initialize(D(100000))
     manager = RiskManager(CONFIG, account, checkpoint_path=path)
-    account.available_cash_inr = D(95000)
+    account.available_cash_inr = D(75000)
     state = DailySessionState(DAY)
     assert manager.monitor(state, as_of=FIRST) is ExitReason.ACCOUNT_DRAWDOWN
     before = path.read_bytes()

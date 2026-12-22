@@ -92,7 +92,7 @@ allow_second_after_target = true
 max_baskets_per_day = 2
 square_off_trigger_time = 14:59
 square_off_time = 15:00
-max_account_drawdown_pct = 0.05
+max_account_drawdown_pct = 0.25
 ```
 
 The smaller fixed stop for basket two scales planned risk with its halved lot count.
@@ -119,7 +119,7 @@ Daily P&L includes realized results and the open basket’s estimated net liquid
 3. After that target event, permit the unused second basket only if its full planned net risk fits above the **₹1,500 protected-profit floor**.
 4. Once re-entered after the target, use the second basket’s own `2R` target. Do not repeatedly trigger the already-consumed ₹3,000 daily target.
 5. If daily P&L subsequently reaches ₹1,500 or lower, flatten and lock the session.
-6. A 5% fall from account equity’s running high-water mark triggers flattening and a persistent shutdown requiring operator reset.
+6. A 25% fall from account equity’s running high-water mark triggers flattening and a persistent shutdown requiring operator reset.
 
 Example under modeled fills: first basket earns ₹3,000; the second risks ₹750 to target ₹1,500. Planned final outcomes are **₹2,250 or ₹4,500 net**.
 
