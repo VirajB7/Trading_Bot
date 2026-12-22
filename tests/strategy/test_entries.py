@@ -25,6 +25,7 @@ from models import (
 from strategy.contracts import select_atm_pair, select_expiry
 from strategy.entries import Observation, evaluate_entry, opening_range
 from strategy.indicators import IndicatorCalculator
+from strategy.v2 import StrategyV2Config
 
 DAY = date(2026, 12, 18)
 START = datetime(2026, 12, 18, 9, 15, tzinfo=IST)
@@ -273,3 +274,23 @@ def test_frozen_range_supports_short_history_but_rejects_future_range():
     assert entry(rows[-4:], state) == entry(rows)
     state.opening_range = replace(orb, frozen_at=now + timedelta(minutes=5))
     assert entry(rows, state) is None
+
+
+def test_v2_fixed_risk_and_target_are_independent_for_first_entry():
+    order = entry(history(), config=StrategyV2Config(CFG.starting_capital_inr))
+    assert (order.lots, order.planned_risk_inr, order.planned_target_inr) == (2, 1000, 3000)
+
+
+def test_v2_loss_allows_only_a_fresh_affordable_continuation():
+    config = StrategyV2Config(CFG.starting_capital_inr)
+    rows = history(14, jump=75, pullbacks=True)
+    state = second(rows, realized_pnl_inr=D(-1000))
+    order = entry(rows, state, config=config)
+    assert (order.lots, order.planned_risk_inr, order.planned_target_inr) == (1, 500, 1000)
+    assert entry(rows, second(rows, 14, realized_pnl_inr=D(-1000)), config=config) is None
+    assert entry(rows, replace(state, realized_pnl_inr=D("-1000.01")), config=config) is None
+    assert entry(rows, replace(state, session_locked=True), config=config) is None
+    after_runner = second(rows, daily_target_hit=True, realized_pnl_inr=D(2500))
+    assert entry(rows, after_runner, config=config) is None
+    quiet = history(14, jump=0)
+    assert entry(quiet, state, config=config) is None

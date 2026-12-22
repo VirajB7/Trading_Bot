@@ -15,6 +15,7 @@ from models import (
     require_decimal,
     require_positive_decimal,
 )
+from strategy.v2 import StrategyV2Config, fixed_limits_v2
 
 
 def with_three_pm_exit(config: StrategyConfig) -> StrategyConfig:
@@ -39,6 +40,8 @@ def basket_limits(
     if config.risk_mode is RiskMode.PREMIUM_PCT:
         basis = require_positive_decimal(gross_premium, "gross_premium")
         return basis * config.basket_stop_pct, basis * config.basket_target_pct
+    if isinstance(config, StrategyV2Config):
+        return fixed_limits_v2(config, number)
     risk = (
         config.first_basket_risk_inr
         if number is BasketNumber.FIRST
