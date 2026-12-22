@@ -13,10 +13,10 @@ Key invariants enforced at the type boundary:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from enum import Enum
+from enum import Enum, StrEnum
 from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -55,7 +55,14 @@ def require_non_negative_decimal(value: object, field_name: str) -> Decimal:
     return dec
 
 
-class Timeframe(str, Enum):
+class _StringEnum(StrEnum):
+    """Keep v1's qualified enum names in logs and formatted strings."""
+
+    __str__ = Enum.__str__
+    __format__ = Enum.__format__
+
+
+class Timeframe(_StringEnum):
     """Supported OHLCV bar intervals."""
 
     M1 = "1m"
@@ -72,21 +79,21 @@ class Timeframe(str, Enum):
         return timedelta(minutes=self.minutes)
 
 
-class OptionType(str, Enum):
+class OptionType(_StringEnum):
     """Option contract right."""
 
     CE = "CE"
     PE = "PE"
 
 
-class OrderSide(str, Enum):
+class OrderSide(_StringEnum):
     """Order direction."""
 
     BUY = "BUY"
     SELL = "SELL"
 
 
-class ExecutionMode(str, Enum):
+class ExecutionMode(_StringEnum):
     """Execution environment."""
 
     BACKTEST = "backtest"
@@ -94,7 +101,7 @@ class ExecutionMode(str, Enum):
     LIVE = "live"
 
 
-class RiskMode(str, Enum):
+class RiskMode(_StringEnum):
     """Basket stop/target sizing mode."""
 
     FIXED_INR = "fixed_inr"
@@ -108,7 +115,7 @@ class BasketNumber(int, Enum):
     SECOND = 2
 
 
-class EntryReason(str, Enum):
+class EntryReason(_StringEnum):
     """Strategy setup that triggered a basket intent."""
 
     BASKET1_BULLISH_EXPANSION = "basket1_bullish_expansion"
@@ -117,7 +124,7 @@ class EntryReason(str, Enum):
     BASKET2_BEARISH_CONTINUATION = "basket2_bearish_continuation"
 
 
-class ExitReason(str, Enum):
+class ExitReason(_StringEnum):
     """Reason a basket was exited or invalidated."""
 
     BASKET_STOP_LOSS = "basket_stop_loss"
@@ -132,7 +139,7 @@ class ExitReason(str, Enum):
     MISSING_DATA_INVALIDATION = "missing_data_invalidation"
 
 
-class ShutdownReason(str, Enum):
+class ShutdownReason(_StringEnum):
     """Reason trading was locked for the session or persistently."""
 
     DAILY_LOSS_LIMIT = "daily_loss_limit"
@@ -475,6 +482,10 @@ class CostBreakdown:
         """Combined brokerage, taxes, and modeled slippage."""
         return self.statutory_and_brokerage + self.slippage
 
+    def half(self) -> CostBreakdown:
+        """Allocate an executed two-lot order equally, including fixed brokerage."""
+        return CostBreakdown(**{key: value / 2 for key, value in vars(self).items()})
+
     def __add__(self, other: CostBreakdown) -> CostBreakdown:
         if not isinstance(other, CostBreakdown):
             return NotImplemented
@@ -680,6 +691,94 @@ class OpenBasketPosition:
         return gross_exec_pnl - entry_charges - estimated_exit_statutory_and_brokerage
 
 
+def _validate_lot_sale(original: OpenBasketPosition, decision: datetime, fill: BasketFill) -> None:
+    """Validate a complete one-lot sale against the original frozen pair."""
+    ce, pe = fill.ce_fill, fill.pe_fill
+    if (
+        not fill.is_complete
+        or fill.side is not OrderSide.SELL
+        or fill.basket_id != original.basket_id
+        or ce is None
+        or pe is None
+        or ce.lots != 1
+        or ce.contract != original.ce_contract
+        or pe.contract != original.pe_contract
+        or min(ce.fill_time, pe.fill_time) < decision
+        or fill.fill_time.date() != original.entry_fill_time.date()
+    ):
+        raise ValueError("Expected a complete one-lot sale of the original pair in session")
+
+
+@dataclass(frozen=True)
+class PartialExit:
+    """Settled half of Basket 1. The other half has identical basis and split mark."""
+
+    original: OpenBasketPosition
+    decision_time: datetime
+    fill: BasketFill
+    realized_pnl_inr: Decimal
+    runner_baseline_inr: Decimal
+
+    def __post_init__(self) -> None:
+        decision = ensure_ist(self.decision_time, "decision_time")
+        object.__setattr__(self, "decision_time", decision)
+        require_decimal(self.realized_pnl_inr, "realized_pnl_inr")
+        require_decimal(self.runner_baseline_inr, "runner_baseline_inr")
+        pos = self.original
+        entry = pos.entry_fill
+        assert entry.ce_fill and entry.pe_fill
+        if (
+            pos.basket_number is not BasketNumber.FIRST
+            or pos.lots != 2
+            or entry.basket_id != pos.basket_id
+            or min(entry.ce_fill.fill_time, entry.pe_fill.fill_time) < pos.entry_decision_time
+            or pos.entry_decision_time.date() != decision.date()
+            or entry.ce_fill.contract != pos.ce_contract
+            or entry.pe_fill.contract != pos.pe_contract
+            or entry.total_gross_value + entry.combined_charges.statutory_and_brokerage
+            != pos.entry_cash_outflow_inr
+            or decision <= pos.entry_fill_time
+            or decision.date() != pos.entry_fill_time.date()
+        ):
+            raise ValueError("Partial exit requires the original two-lot Basket 1 in session")
+        _validate_lot_sale(pos, decision, self.fill)
+        gross, charges = self.totals(None)
+        net = gross - charges.statutory_and_brokerage
+        if self.realized_pnl_inr != net or self.runner_baseline_inr != net:
+            raise ValueError("Partial P&L and runner baseline must match the net one-lot sale")
+
+    def runner_position(self, risk: Decimal, target: Decimal) -> OpenBasketPosition:
+        """Allocate half of each original buy to the retained lot, preserving order IDs."""
+
+        def half(leg: LegFill) -> LegFill:
+            return replace(leg, lots=1, quantity=leg.contract.lot_size, charges=leg.charges.half())
+
+        entry = self.original.entry_fill
+        assert entry.ce_fill and entry.pe_fill
+        return replace(
+            self.original,
+            lots=1,
+            quantity_per_leg=self.original.ce_contract.lot_size,
+            entry_fill=replace(entry, ce_fill=half(entry.ce_fill), pe_fill=half(entry.pe_fill)),
+            entry_cash_outflow_inr=self.original.entry_cash_outflow_inr / 2,
+            planned_risk_inr=risk,
+            planned_target_inr=target,
+        )
+
+    def totals(self, final: BasketFill | None) -> tuple[Decimal, CostBreakdown]:
+        """Return settled gross P&L and costs. An invalid runner contributes nothing."""
+        entry = self.original.entry_fill
+        if final is None:
+            return (
+                self.fill.total_gross_value - entry.total_gross_value / 2,
+                entry.combined_charges.half() + self.fill.combined_charges,
+            )
+        return (
+            self.fill.total_gross_value + final.total_gross_value - entry.total_gross_value,
+            entry.combined_charges + self.fill.combined_charges + final.combined_charges,
+        )
+
+
 @dataclass(frozen=True)
 class ClosedBasketResult:
     """Completed or data-invalidated basket outcome."""
@@ -694,6 +793,7 @@ class ClosedBasketResult:
     net_pnl_inr: Decimal
     data_valid: bool = True
     invalidation_reason: str | None = None
+    partial_exit: PartialExit | None = None
 
     def __post_init__(self) -> None:
         ist_decision = ensure_ist(self.exit_decision_time, "exit_decision_time")
@@ -702,6 +802,29 @@ class ClosedBasketResult:
         require_non_negative_decimal(self.non_slippage_costs_inr, "non_slippage_costs_inr")
         require_non_negative_decimal(self.total_slippage_inr, "total_slippage_inr")
         require_decimal(self.net_pnl_inr, "net_pnl_inr")
+        if self.partial_exit is not None:
+            partial = self.partial_exit
+            if (
+                self.position != partial.original
+                or ist_decision < partial.fill.fill_time
+                or ist_decision.date() != partial.fill.fill_time.date()
+                or self.data_valid != (self.exit_fill is not None)
+                or self.data_valid == (self.exit_reason is ExitReason.MISSING_DATA_INVALIDATION)
+                or self.exit_reason is ExitReason.DAILY_PROFIT_TARGET
+            ):
+                raise ValueError("Invalid runner settlement")
+            if self.exit_fill is not None:
+                _validate_lot_sale(self.position, ist_decision, self.exit_fill)
+                if self.exit_fill == partial.fill:
+                    raise ValueError("Duplicate partial sale")
+            gross, costs = partial.totals(self.exit_fill)
+            if (
+                self.gross_execution_pnl_inr != gross
+                or self.non_slippage_costs_inr != costs.statutory_and_brokerage
+                or self.total_slippage_inr != costs.slippage
+                or self.net_pnl_inr != gross - costs.statutory_and_brokerage
+            ):
+                raise ValueError("Basket totals must reconcile both settled lots")
         if self.data_valid:
             if self.exit_fill is None or not self.exit_fill.is_complete:
                 raise ValueError("Valid ClosedBasketResult requires a complete exit_fill")
@@ -825,6 +948,25 @@ class DailySessionState:
     session_locked: bool = False
     lock_reason: ShutdownReason | None = None
     realized_pnl_inr: Decimal = ZERO
+    partial_exit: PartialExit | None = None
+
+    def __post_init__(self) -> None:
+        if self.partial_exit is None:
+            return
+        original = self.partial_exit.original
+        runner = self.open_basket
+        if (
+            runner is None
+            or runner
+            != self.partial_exit.runner_position(runner.planned_risk_inr, runner.planned_target_inr)
+            or self.closed_baskets
+            or self.session_date != original.entry_fill_time.date()
+            or self.baskets_entered != 1
+            or self.last_exit_time is not None
+            or not self.daily_target_hit
+            or self.realized_pnl_inr != self.partial_exit.realized_pnl_inr
+        ):
+            raise ValueError("Session does not match retained Basket 1 lot")
 
     def current_daily_pnl(self, unrealized_net_pnl: Decimal = ZERO) -> Decimal:
         """Combined realized P&L and open basket net liquidation P&L."""

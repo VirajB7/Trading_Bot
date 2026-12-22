@@ -23,6 +23,7 @@ from models import (
 from risk.costs import estimate_leg
 from risk.drawdown import DrawdownGuard
 from strategy.exits import basket_limits
+from strategy.v2 import StrategyV2Config
 
 
 @dataclass(frozen=True)
@@ -49,7 +50,7 @@ class RiskManager:
     """Use one account across sessions and a fresh DailySessionState each day.
 
     Call monitor on each synchronized mark and again after booking a close.
-    A returned reason requests a whole-basket exit if exposed. Execution must
+    V2 reduces Basket 1 on its first daily target. Execution must
     keep a pending exit until reconciled, even if the next mark recovers.
     """
 
@@ -190,7 +191,15 @@ class RiskManager:
             if not defer_floor and daily <= config.post_target_profit_floor_inr:
                 _lock(state, ShutdownReason.POST_TARGET_PROFIT_FLOOR)
                 return ExitReason.POST_TARGET_PROFIT_FLOOR
-        elif daily >= config.daily_profit_target_inr:
+        elif daily >= config.daily_profit_target_inr and (
+            not isinstance(config, StrategyV2Config)
+            or (
+                state.open_basket is not None
+                and state.open_basket.basket_number is BasketNumber.FIRST
+                and state.open_basket.lots == 2
+                and state.partial_exit is None
+            )
+        ):
             state.daily_target_hit = True
             return ExitReason.DAILY_PROFIT_TARGET
         return None

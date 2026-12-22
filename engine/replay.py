@@ -30,6 +30,7 @@ from risk import RiskManager, estimate_net_liquidation_pnl
 from strategy.entries import Observation, evaluate_entry, opening_range
 from strategy.exits import evaluate_exit
 from strategy.indicators import IndicatorCalculator
+from strategy.v2 import StrategyV2Config
 
 
 class _SignalState(DailySessionState):
@@ -138,12 +139,17 @@ class _Replay:
             position.ce_contract.contract_id, position.pe_contract.contract_id, now - MINUTE
         )
         pnl = estimate_net_liquidation_pnl(position, bar, self.config, as_of=now)
+        partial = state.partial_exit
         if pnl is not None:
-            self.marks.append(Mark(now, position.basket_number, pnl))
+            cumulative = pnl + (partial.realized_pnl_inr if partial else ZERO)
+            self.marks.append(Mark(now, position.basket_number, cumulative))
             reason = self.risk.monitor(
                 state, as_of=now, open_net_pnl_inr=pnl, exit_pending=exit_pending
             )
-            if reason is not None:
+            if reason is not None and not (
+                isinstance(self.config, StrategyV2Config)
+                and reason is ExitReason.DAILY_PROFIT_TARGET
+            ):
                 return ExitIntent(
                     position.basket_id,
                     reason,
@@ -153,7 +159,13 @@ class _Replay:
                     position.lots,
                     position.quantity_per_leg,
                 )
-        return evaluate_exit(position, self.config, as_of=now, net_pnl_inr=pnl)
+        return evaluate_exit(
+            position,
+            self.config,
+            as_of=now,
+            net_pnl_inr=pnl,
+            runner_baseline_inr=partial.runner_baseline_inr if partial else None,
+        )
 
     def _fill(
         self,
@@ -161,7 +173,8 @@ class _Replay:
         broker: BacktestExecutor,
         order: BasketIntent | ExitIntent,
         now: datetime,
-    ) -> None:
+    ) -> ExitIntent | None:
+        """Settle the prior decision and return any immediate runner safety exit."""
         bar = None
         if (
             isinstance(order, BasketIntent)
@@ -180,9 +193,27 @@ class _Replay:
                         broker.last_rejection,
                     )
                 )
-        else:
-            result = broker.execute_exit(order, bar)
+            return None
+
+        result = broker.execute_exit(order, bar)
+        if result is not None:
             self.marks.append(Mark(now, result.position.basket_number, result.net_pnl_inr, True))
+            return None
+
+        # A reduction in transit is irrevocable. Recheck the remaining size
+        # at the split, including a coincident square-off or hard shutdown.
+        state = broker.state
+        runner, partial = state.open_basket, state.partial_exit
+        assert runner is not None and partial is not None
+        baseline = partial.runner_baseline_inr
+        self.marks.append(Mark(now, runner.basket_number, state.current_daily_pnl(baseline)))
+        if state.session_locked or self.risk.account.account_shutdown:
+            reason = self.risk.monitor(state, as_of=now, open_net_pnl_inr=baseline)
+            assert reason is not None
+            return replace(order, reason=reason, decision_time=now)
+        if now.time() == self.config.square_off_trigger_time:
+            return replace(order, reason=ExitReason.EOD_SQUARE_OFF, decision_time=now)
+        return None
 
     def session(self, day: date, *, warmup: bool) -> DailySessionState:
         market = SessionMarket(self.data, day)
@@ -236,10 +267,11 @@ class _Replay:
                     and decision.reason is ExitReason.MISSING_DATA_INVALIDATION
                 ):
                     pending = replace(
-                        pending, reason=decision.reason, trigger_detail="Missing pre-fill mark"
+                        decision,
+                        decision_time=pending.decision_time,
+                        trigger_detail="Missing pre-fill mark",
                     )
-                self._fill(market, broker, pending, now)
-                pending = None
+                pending = self._fill(market, broker, pending, now)
             else:
                 pending = decision
 
@@ -247,11 +279,20 @@ class _Replay:
         # session must end flat without inventing an executable price.
         if state.open_basket is not None:
             invalid = evaluate_exit(
-                state.open_basket, config, as_of=market.window.end, net_pnl_inr=None
+                state.open_basket,
+                config,
+                as_of=market.window.end,
+                net_pnl_inr=None,
+                runner_baseline_inr=state.partial_exit.runner_baseline_inr
+                if state.partial_exit
+                else None,
             )
             assert invalid is not None
             result = broker.execute_exit(invalid, None)
-            self.marks.append(Mark(market.window.end, result.position.basket_number, ZERO, True))
+            assert result is not None
+            self.marks.append(
+                Mark(market.window.end, result.position.basket_number, result.net_pnl_inr, True)
+            )
         if state.closed_baskets:
             # Resolve spot event prices only after settlement. Never read additional legs.
             decisions = {
@@ -265,6 +306,10 @@ class _Replay:
                 for f in (b.position.entry_fill, b.exit_fill)
                 if f
             }
+            for basket in state.closed_baskets:
+                if basket.partial_exit:
+                    decisions.add(basket.partial_exit.decision_time)
+                    fills.add(basket.partial_exit.fill.fill_time)
             self.session_audits.append(
                 SessionAudit(
                     day,

@@ -4,7 +4,16 @@ from dataclasses import dataclass
 from datetime import datetime, time
 from decimal import Decimal
 
-from models import BasketNumber, ExitIntent, OpenBasketPosition, StrategyConfig
+from models import (
+    BasketNumber,
+    ExitIntent,
+    ExitReason,
+    OpenBasketPosition,
+    RiskMode,
+    StrategyConfig,
+    ensure_ist,
+    require_decimal,
+)
 
 
 @dataclass(frozen=True)
@@ -18,15 +27,23 @@ class StrategyV2Config(StrategyConfig):
     square_off_trigger_time: time = time(14, 59)
     square_off_time: time = time(15, 0)
 
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.risk_mode is not RiskMode.FIXED_INR:
+            raise ValueError("Strategy v2 requires fixed_inr")
+        if (self.first_basket_lots, self.second_basket_lots) != (2, 1):
+            raise ValueError("Strategy v2 requires two lots followed by one lot")
+        if self.allow_second_after_target:
+            raise ValueError("Strategy v2 ends entries after the daily target")
+
 
 def fixed_limits_v2(config: StrategyV2Config, number: BasketNumber) -> tuple[Decimal, Decimal]:
     """Return positive net stop and target amounts for a new entry."""
-    # TODO(user): Keep the two-lot target independent of the lower stop (SPEC.md §3).
-    # Steps:
-    # 1. Select the planned risk for the requested basket number.
-    # 2. Use the daily target for the first basket and 2R for the second.
-    # 3. Return the stop and target as positive Decimal amounts.
-    raise NotImplementedError("TODO(user): fixed_limits_v2")
+    if config.risk_mode is not RiskMode.FIXED_INR:
+        raise ValueError("Strategy v2 requires fixed_inr")
+    if number is BasketNumber.FIRST:
+        return config.first_basket_risk_inr, config.daily_profit_target_inr
+    return config.second_basket_risk_inr, config.second_basket_risk_inr * config.reward_multiple
 
 
 def evaluate_v2_exit(
@@ -43,12 +60,47 @@ def evaluate_v2_exit(
     charges and estimated exit costs. A retained lot needs its net liquidation
     value at the partial fill as a fixed baseline. A new entry has no baseline.
     """
-    # TODO(user): Choose the exit reason and equal CE/PE sale size (SPEC.md §3).
-    # Steps:
-    # 1. Validate the completed minute, fixed mode, size and Decimal inputs.
-    # 2. Invalidate missing marks and prioritize the 14:59 full exit.
-    # 3. With two lots, close both at −₹1,000 or sell one at +₹3,000.
-    # 4. For the retained lot, compare the change since the split to −₹500/+₹1,000.
-    # 5. Use the new one-lot entry's own P&L if this is Basket 2.
-    # 6. Return None to hold, otherwise use the frozen contracts and dated lot size.
-    raise NotImplementedError("TODO(user): evaluate_v2_exit")
+    now = ensure_ist(as_of)
+    if now <= position.entry_fill_time or now.second or now.microsecond:
+        raise ValueError("Expected a completed minute after entry")
+    first = position.basket_number is BasketNumber.FIRST
+    lots = position.lots
+    if lots not in ((1, 2) if first else (1,)):
+        raise ValueError("Invalid v2 position size")
+    runner = first and lots == 1
+    if runner != (runner_baseline_inr is not None):
+        raise ValueError("A baseline is required exclusively for the retained lot")
+    if runner_baseline_inr is not None:
+        require_decimal(runner_baseline_inr, "runner_baseline_inr")
+    if net_pnl_inr is not None:
+        require_decimal(net_pnl_inr, "net_pnl_inr")
+    risk, target = fixed_limits_v2(
+        config, BasketNumber.SECOND if runner else position.basket_number
+    )
+    if net_pnl_inr is None:
+        reason = ExitReason.MISSING_DATA_INVALIDATION
+    elif (
+        now.date() != position.entry_fill_time.date()
+        or now.time() >= config.square_off_trigger_time
+    ):
+        reason = ExitReason.EOD_SQUARE_OFF
+    else:
+        pnl = net_pnl_inr if runner_baseline_inr is None else net_pnl_inr - runner_baseline_inr
+        if pnl <= -risk:
+            reason = ExitReason.BASKET_STOP_LOSS
+        elif pnl < target:
+            return None
+        elif lots == 2:
+            reason = ExitReason.DAILY_PROFIT_TARGET
+            lots = 1
+        else:
+            reason = ExitReason.BASKET_TAKE_PROFIT
+    return ExitIntent(
+        position.basket_id,
+        reason,
+        now,
+        position.ce_contract.contract_id,
+        position.pe_contract.contract_id,
+        lots,
+        lots * position.ce_contract.lot_size,
+    )

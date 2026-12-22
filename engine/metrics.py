@@ -23,6 +23,7 @@ from models import (
     StrategyConfig,
 )
 from strategy.entries import Observation
+from strategy.v2 import StrategyV2Config
 
 
 def _price(value: Decimal | None) -> str | None:
@@ -363,7 +364,12 @@ class ReplayResult:
         pnl = [b.net_pnl_inr for b in selected if b.data_valid]
         wins = [value for value in pnl if value > ZERO]
         losses = -sum((value for value in pnl if value < ZERO), ZERO)
+        # Known sale proceeds survive runner invalidation in account returns.
+        # Trade statistics still use only complete, valid observations.
         net = sum(pnl, ZERO)
+        settled_invalid = sum(
+            (b.net_pnl_inr for b in selected if not b.data_valid and b.partial_exit), ZERO
+        )
         curve = self.curve(number)
         skips = Counter(
             s.reason for s in self.skipped if number is None or s.basket_number is number
@@ -382,7 +388,7 @@ class ReplayResult:
         return Metrics(
             trades=len(pnl),
             invalidated=len(selected) - len(pnl),
-            net_pnl=net,
+            net_pnl=net + settled_invalid,
             expectancy=net / len(pnl) if pnl else ZERO,
             win_rate_pct=Decimal(100 * len(wins)) / len(pnl) if pnl else ZERO,
             profit_factor=sum(wins, ZERO) / losses if losses else None,
@@ -441,8 +447,24 @@ class ReplayResult:
                 "planned_risk": format(pos.planned_risk_inr, "f"),
                 "planned_target": format(pos.planned_target_inr, "f"),
             }
+            partial = result.partial_exit
+            if partial:
+                row["partial_exit"] = {
+                    "decision": _label(partial.decision_time),
+                    "fill": _label(partial.fill.fill_time),
+                    "lots": 1,
+                    "quantity_per_leg": pos.ce_contract.lot_size,
+                    "realized_pnl": _price(partial.realized_pnl_inr),
+                    "runner_baseline": _price(partial.runner_baseline_inr),
+                    **_leg_prices("partial", partial.fill),
+                }
+                row["exit_lots"] = 1 if result.exit_fill else 0
             if day in sessions:
-                for kind, fill in (("entry", pos.entry_fill), ("exit", result.exit_fill)):
+                for kind, fill in (
+                    ("entry", pos.entry_fill),
+                    ("partial", partial.fill if partial else None),
+                    ("exit", result.exit_fill),
+                ):
                     if fill:
                         sessions[day]["options_at_events"].append(
                             dict(
@@ -467,9 +489,24 @@ class ReplayResult:
                     }
                 )
             else:
+                if partial:
+                    row.update(
+                        settled_net_pnl=_price(result.net_pnl_inr),
+                        fees=_price(result.non_slippage_costs_inr),
+                        slippage=_price(result.total_slippage_inr),
+                    )
                 invalid.append({**row, "detail": result.invalidation_reason})
         return {
             **groups["combined"],
+            **(
+                {
+                    "strategy": "v2",
+                    "available_cash_inr": _price(self.account.available_cash_inr),
+                    "equity_inr": _price(self.account.equity_inr),
+                }
+                if isinstance(self.config, StrategyV2Config)
+                else {}
+            ),
             "metrics": groups,
             "risk_mode": self.config.risk_mode.value,
             "starting_capital_inr": format(self.config.starting_capital_inr, "f"),

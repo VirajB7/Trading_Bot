@@ -15,7 +15,7 @@ from models import (
     require_decimal,
     require_positive_decimal,
 )
-from strategy.v2 import StrategyV2Config, fixed_limits_v2
+from strategy.v2 import StrategyV2Config, evaluate_v2_exit, fixed_limits_v2
 
 
 def with_three_pm_exit(config: StrategyConfig) -> StrategyConfig:
@@ -56,12 +56,21 @@ def evaluate_exit(
     *,
     as_of: datetime,
     net_pnl_inr: Decimal | None,
+    runner_baseline_inr: Decimal | None = None,
 ) -> ExitIntent | None:
     """Evaluate a synchronized minute close. None denotes missing liquidation data.
 
     Supply net liquidation P&L after costs and slippage once. Missing data takes
     priority, then scheduled square-off, holding deadline, and price thresholds.
     """
+    if isinstance(config, StrategyV2Config):
+        return evaluate_v2_exit(
+            position,
+            config,
+            as_of=as_of,
+            net_pnl_inr=net_pnl_inr,
+            runner_baseline_inr=runner_baseline_inr,
+        )
     now = ensure_ist(as_of)
     if now <= position.entry_fill_time or now.second or now.microsecond:
         raise ValueError("Expected a minute close after entry")

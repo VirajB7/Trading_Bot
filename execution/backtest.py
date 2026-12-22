@@ -67,7 +67,8 @@ class BacktestExecutor(Session):
             (source.ce_contract, source.pe_contract),
             (bar.ce.open, bar.pe.open),
             when,
-            f"bt-{basket_id(intent)}-{intent.side.value}",
+            f"bt-{basket_id(intent)}-{intent.side.value}"
+            + ("-runner" if self.state.partial_exit else ""),
         )
 
     def execute_entry(
@@ -83,8 +84,8 @@ class BacktestExecutor(Session):
 
     def execute_exit(
         self, intent: ExitIntent, fill_bar: SynchronizedMinuteBar | None
-    ) -> ClosedBasketResult:
-        """An invalid mark stays invalid even if both legs resume trading a minute later."""
+    ) -> ClosedBasketResult | None:
+        """Return None for a settled reduction. Missing marks always invalidate."""
         self._position(intent)
         if intent.reason is ExitReason.MISSING_DATA_INVALIDATION:
             return self._close(intent, None)

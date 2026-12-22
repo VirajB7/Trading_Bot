@@ -44,42 +44,40 @@ Track progress here. Always complete one task at a time, run tests, and commit b
 
 ## Strategy v2
 
-- [ ] **T11 — Fixed-INR lot exits:** At +₹3,000 sell one lot of both legs and keep the other on the original strike and expiry. Measure +₹1,000 / −₹500 from the partial fill. At −₹1,000 close both lots and wait for a fresh eligible signal. Verify net costs, order sizes, re-entry limits and end-of-day liquidation.
+- [x] **T11 — Fixed-INR lot exits and loss re-entry.** Pass `StrategyV2Config` from
+  [strategy/v2.py](strategy/v2.py) to `engine.run_replay` for v2. The default
+  `engine.cli`, `StrategyConfig` and percentage mode stay on v1. The v1 rules
+  in SPEC §3 apply except for the following v2 changes.
 
-  **Guided implementation order** in [strategy/v2.py](strategy/v2.py)
+  - Basket 1 opens two lots per leg. At net −₹1,000 or below, sell both lots.
+    A fresh Basket 2 signal requires the usual 15-minute cooldown from the
+    final fill and a decision before 14:00. One lot risks ₹500 to target ₹1,000.
+    The ₹1,500 daily cap permits re-entry at a settled −₹1,000 and blocks it
+    at −₹1,000.01. Never resize to fit.
+  - The first two-lot mark at or above +₹3,000 consumes the daily target.
+    Sell one lot of each leg and keep the original pair. Measure −₹500 or
+    +₹1,000 from the retained lot’s net liquidation value at the actual
+    split. No fresh entry follows a target. The ₹1,500 profit floor, daily
+    loss cap and account drawdown shutdown remain active. Only the floor is
+    deferred during Basket 1 exit transit. A 14:58 target fills at 14:59
+    and leaves one lot for 15:00. A first target at 14:59 exits both lots.
+  - A successful reduction returns no closed result. `DailySessionState.partial_exit`
+    holds the sale while one lot remains. Each lot gets exactly half of the
+    original buy debit and charges. Cash receives sale proceeds less sale
+    fees once. Equity equals cash plus the remaining debit plus the runner’s
+    full net mark. Final settlement moves the sale record to
+    `ClosedBasketResult.partial_exit` and books only the runner’s increment.
+    One completed basket includes all six leg orders, with slippage already
+    in fill prices.
+  - **Missing prices in replay.** Invalidate the basket and lock the session.
+    Before a sale settles, reverse the whole simulated entry debit. After
+    settlement, reverse only the runner’s half debit. Retain the first sale
+    and its allocated costs and slippage in cash, realized P&L, the equity
+    curve and reported net P&L. Count one invalid basket and exclude it from
+    completed trades, expectancy, win rate and profit factor. Never synthesize
+    a runner sale. Live mismatches use cancellation, scoped flattening and
+    shutdown instead of simulated reversals.
 
-  1. Fill in `fixed_limits_v2`. The two-lot target stays at ₹3,000 when the stop changes to ₹1,000.
-  2. Fill in `evaluate_v2_exit`. Keep the original Basket 1 identity while one lot remains.
-  3. Run `.venv/bin/python3 -m pytest -q tests/strategy -k v2`.
-
-  **Proposed re-entry assumption** — Keep the ₹1,500 daily cap. After a two-lot stop, require the existing fresh Basket 2 signal after 15 minutes and before 14:00. Buy one new ATM lot with ₹500 risk and ₹1,000 target only if settled losses leave enough budget. A fill at −₹1,000.01 leaves ₹499.99 and blocks that trade. End entries for the day after the profit target. Leave percentage mode on v1.
-
-  **Antigravity handoff** — Keep v2 disabled in the replay CLI and broker until the following changes are tested together.
-
-  - In `models.py`, preserve the original position and partial sale alongside the remaining one-lot position. Proposed contract additions follow.
-
-  ```diff
-   @dataclass(frozen=True)
-  +class PartialExit:
-  +    original: OpenBasketPosition
-  +    decision_time: datetime
-  +    fill: BasketFill
-  +    realized_pnl_inr: Decimal
-  +    runner_baseline_inr: Decimal
-  +
-  +
-  +@dataclass(frozen=True)
-   class ClosedBasketResult:
-  @@
-       invalidation_reason: str | None = None
-  +    partial_exit: PartialExit | None = None
-  @@
-   class DailySessionState:
-  @@
-       realized_pnl_inr: Decimal = ZERO
-  +    partial_exit: PartialExit | None = None
-  ```
-
-  - In risk and replay, latch the first ₹3,000 mark once. Pass that event to the v2 exit evaluator before building a full-size order. Preserve hard daily and account shutdowns, missing-data invalidation and the 14:59 full exit. If the partial sale is pending at the 14:59 decision, schedule the remaining lot for 15:00. Keep the one-minute delay.
-  - In execution, allow a one-lot reduction only on the initial two-lot target. Verify **both** original live holdings before selling. Reconcile one lot per leg, halt and flatten on mismatch. After a successful reduction, allocate half of each original buy fill and its charges to each lot. Credit actual net sale proceeds once. Keep the remaining entry basis, contracts, timestamps and basket count. Set the baseline to the retained lot's net liquidation P&L at the split using the sale prices and applicable costs. Never place a replacement buy.
-  - Mark daily P&L as the realized sale plus the remaining lot's full net mark. Use the change from baseline only for the retained lot's stop and target. With a ₹3,000 combined split mark, the two thresholds correspond to approximately ₹2,500 and ₹4,000 before fill differences. Only final settlement starts cooldown. Record one basket with both sales, six leg-order fees and slippage counted once. Verify cash, daily P&L and report equity agree, including when later marks are missing.
+  **Audit coverage.** Synthetic replay and offline broker tests live in
+  [test_v2_replay.py](tests/engine/test_v2_replay.py) and
+  [test_v2_execution.py](tests/execution/test_v2_execution.py). T10 validation remains separate.

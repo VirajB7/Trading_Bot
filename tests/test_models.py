@@ -170,8 +170,12 @@ class ModelsContractTests(unittest.TestCase):
         exit_time = datetime(2025, 3, 25, 10, 15, tzinfo=IST)
         qty = 150  # 2 lots * 75
 
-        ce_in_charges = CostBreakdown(brokerage=Decimal("20"), gst=Decimal("3.60"), slippage=Decimal("45"))
-        pe_in_charges = CostBreakdown(brokerage=Decimal("20"), gst=Decimal("3.60"), slippage=Decimal("45"))
+        ce_in_charges = CostBreakdown(
+            brokerage=Decimal("20"), gst=Decimal("3.60"), slippage=Decimal("45")
+        )
+        pe_in_charges = CostBreakdown(
+            brokerage=Decimal("20"), gst=Decimal("3.60"), slippage=Decimal("45")
+        )
 
         ce_entry = LegFill(
             contract=ce,
@@ -220,7 +224,8 @@ class ModelsContractTests(unittest.TestCase):
             planned_risk_inr=Decimal("1500"),
             planned_target_inr=Decimal("3000"),
             max_holding_deadline=datetime(2025, 3, 25, 10, 46, tzinfo=IST),
-            entry_cash_outflow_inr=entry_fill.total_gross_value + entry_fill.combined_charges.statutory_and_brokerage,
+            entry_cash_outflow_inr=entry_fill.total_gross_value
+            + entry_fill.combined_charges.statutory_and_brokerage,
         )
 
         # Suppose market moves to CE=125, PE=90, with 0.30 exit slippage per unit on each leg
@@ -243,7 +248,12 @@ class ModelsContractTests(unittest.TestCase):
             reference_price=Decimal("125.00"),
             fill_price=Decimal("124.70"),
             slippage_per_unit=Decimal("0.30"),
-            charges=CostBreakdown(brokerage=Decimal("20"), stt=Decimal("20"), gst=Decimal("3.60"), slippage=Decimal("45")),
+            charges=CostBreakdown(
+                brokerage=Decimal("20"),
+                stt=Decimal("20"),
+                gst=Decimal("3.60"),
+                slippage=Decimal("45"),
+            ),
             fill_time=exit_time,
             order_id="o3",
             stream_id="s2",
@@ -256,7 +266,9 @@ class ModelsContractTests(unittest.TestCase):
             reference_price=Decimal("90.00"),
             fill_price=Decimal("89.70"),
             slippage_per_unit=Decimal("0.30"),
-            charges=CostBreakdown(brokerage=Decimal("20"), gst=Decimal("3.60"), slippage=Decimal("45")),
+            charges=CostBreakdown(
+                brokerage=Decimal("20"), gst=Decimal("3.60"), slippage=Decimal("45")
+            ),
             fill_time=exit_time,
             order_id="o4",
             stream_id="s2",

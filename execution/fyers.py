@@ -22,6 +22,7 @@ from models import (
     require_positive_decimal,
 )
 from risk import RiskManager, leg_charges
+from strategy.v2 import StrategyV2Config
 
 _TERMINAL = (1, 2, 5)  # cancelled, traded, rejected
 
@@ -211,6 +212,15 @@ def _recover(
         if isinstance(intent, BasketIntent) and row.get("side") == 1:
             exposed.add(symbol)
 
+    errors.extend(_flatten(transport, symbols, exposed, tag, parent))
+    return tuple(errors)
+
+
+def _flatten(
+    transport: FyersTransport, symbols: set[str], exposed: set[str], tag: str = "", parent: str = ""
+) -> tuple[str, ...]:
+    """Exit only the affected intraday positions, including pre-submission mismatches."""
+    errors = []
     attempted = set()
     for _ in range(2):
         try:
@@ -230,7 +240,7 @@ def _recover(
             except Exception:
                 errors.append(f"exit failed for {symbol}")
     try:
-        final = _orders(transport, tag, parent)
+        final = _orders(transport, tag, parent) if tag else []
         if any(row.get("status") not in _TERMINAL for row in final):
             errors.append("orders still pending")
         net = _positions(transport)
@@ -308,6 +318,8 @@ class FyersExecutor(Session):
         rows = []
         submitted = False
         net = {}
+        v2_exit = isinstance(self.config, StrategyV2Config) and not isinstance(intent, BasketIntent)
+        symbols = {intent.ce_contract_id, intent.pe_contract_id}
         try:
             # The exchange stream group is separate from our per-order stream_id.
             group = transport.stream_key(intent.ce_contract_id)
@@ -315,7 +327,9 @@ class FyersExecutor(Session):
                 raise _Mismatch("Mismatched FYERS stream groups")
             # Do not add to unrelated holdings or sell to open on stale local state.
             net = _positions(transport)
-            expected = 0 if isinstance(intent, BasketIntent) else intent.quantity_per_leg
+            expected = (
+                0 if isinstance(intent, BasketIntent) else self._position(intent).quantity_per_leg
+            )
             if any(
                 net.get(s, 0) != expected for s in (intent.ce_contract_id, intent.pe_contract_id)
             ):
@@ -337,6 +351,11 @@ class FyersExecutor(Session):
                 ):
                     break
             fill = _reconcile(self.config, quote, rows, tag, parent)
+            if v2_exit:
+                remaining = expected - intent.quantity_per_leg
+                after = _positions(transport)
+                if any(after.get(symbol, 0) != remaining for symbol in symbols):
+                    raise _Mismatch("Unexpected residual intraday position")
         except _Mismatch as exc:
             note = str(exc)
         except Exception as exc:
@@ -351,7 +370,12 @@ class FyersExecutor(Session):
             basket_id(intent), quote.stream_id, intent.side, None, None, False, note
         )
         self.risk.check_reconciliation(self.state, intent, failure)
-        errors = _recover(transport, intent, tag, parent, rows, net) if submitted else (note,)
+        if submitted:
+            errors = _recover(transport, intent, tag, parent, rows, net)
+        elif v2_exit:
+            errors = _flatten(transport, symbols, set())
+        else:
+            errors = (note,)
         return ExecutionResult(
             fill=failure,
             rejection=note,
