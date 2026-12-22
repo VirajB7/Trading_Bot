@@ -4,21 +4,17 @@ This repository uses a strict two-agent workflow (**Antigravity** + **Codex in V
 
 ---
 
-## 1. Module Ownership (Never Edit Outside Your Scope)
+## 1. Roles & Ownership
 
-| Path | Owner | Scope |
+| Agent | Role | Responsibilities |
 | :--- | :--- | :--- |
-| `models.py` | **Antigravity** | Shared domain types, enums, invariants, config, state contracts |
-| `risk/` | **Antigravity** | Daily P&L latches, profit floor, drawdown shutdown, cost/fee model |
-| `execution/` | **Antigravity** | FYERS `place_multileg_order` adapter, paper/backtest broker, fill reconciliation |
-| `engine/` | **Antigravity** | Chronological replay ordering, 1m/5m loop orchestration, acceptance metrics |
-| `strategy/` | **Codex** | Wilder ATR/ADX, SMA-seeded EMA, ORB, entry signals, ATM/expiry selection, pure exit checks |
-| `data/` | **Codex** | FYERS Standard historical fetchers, quota-safe resumable cache, metadata, 1m sync & 5m aggregation, quality report |
-| `tests/` | **Both** | Codex owns `tests/strategy/` & `tests/data/` (+ adversarial risk/cost tests); Antigravity owns `tests/models/`, `tests/risk/`, `tests/execution/`, `tests/engine/` |
+| **Antigravity** | **Orchestrator & Lead** | Architecture, task planning, writing task prompts/handoffs for Codex, auditing diffs against `SPEC.md`, reviewing contract/design decisions, and coordinating checkpoints. Does not write implementation code unless explicitly asked by the user. |
+| **Codex (VS Code)** | **Developer** | Implements full production code and tests across all modules (`models.py`, `risk/`, `execution/`, `engine/`, `strategy/`, `data/`, `tests/`), runs verification (`pytest`, `ruff`), updates `TASKS.md`, and commits clean, reviewable changes. |
 
 Rules:
 - Read `SPEC.md`, `TASKS.md`, and `models.py` before implementing any task.
-- Never modify another agent's owned files to make your code work; if a contract change in `models.py` is needed, propose the exact diff and let Antigravity update `models.py`.
+- Stay scoped to the assigned task in `TASKS.md`; avoid unrelated refactors.
+- Codex is authorized to edit all code modules (`models.py`, `risk/`, `execution/`, `engine/`, `strategy/`, `data/`, and `tests/`) for assigned tasks. Clearly summarize any `models.py` contract change in the handoff message and commit for Antigravity's review.
 - Always work on one task from `TASKS.md` at a time and update `TASKS.md` when finished.
 
 ---
@@ -47,16 +43,20 @@ Rules:
 ## 3. Handoff & Review Protocol
 
 - **Before starting a task:** Check `git status` and read the target task in `TASKS.md`.
-- **After completing a task:** Run relevant unit tests, update `TASKS.md` (`[x]`), and commit with a clear message so the other agent can review `git diff` cleanly.
-- **Cross-review checkpoints:**
-  - Antigravity audits `strategy/` and `data/` diffs for lookahead bias, Wilder/EMA warmup accuracy, ATM tie-breaking, expiry session counting, and missing-data invalidation.
-  - Codex writes adversarial edge-case tests against `risk/` and `execution/` mocks (incomplete multi-leg fills, profit-floor breaches, insufficient cash, percentage-mode daily-allowance skips).
+- **After completing a task:** Run relevant unit tests and `ruff check`, update `TASKS.md` (`[x]`), and commit with a clear message so Antigravity can review `git diff` cleanly.
+- **Review checkpoints (Antigravity):**
+  - Audit Codex's diffs across all modified modules against `SPEC.md` and `models.py` invariants.
+  - Check `strategy/` and `data/` for lookahead bias, Wilder/EMA warmup accuracy, ATM tie-breaking, expiry session counting, and missing-data invalidation.
+  - Check `risk/`, `execution/`, and `engine/` for daily latches, profit-floor breaches, drawdown shutdown, incomplete/mismatched multi-leg fill handling, fee/slippage accounting, cash/allowance rejections without resizing, and replay ordering.
+  - Verify adversarial edge-case test coverage (incomplete multi-leg fills, profit-floor breaches, insufficient cash, percentage-mode daily-allowance skips).
 
 ---
 
-## 4. Guided Learning Mode (User Writes Core Logic)
+## 4. Guided Learning Mode (Opt-In Only)
 
-Unless the user explicitly says `"implement it fully yourself"`, operate in **Guided Learning Mode** for all new implementation tasks (`T4` onward):
+By default, **implement tasks fully** (production code, integration, and tests). Use **Guided Learning Mode only when the user explicitly asks for it** (e.g., `"use guided learning mode"` or `"let me write the core logic"`).
+
+When the user opts in for a task:
 
 1. **What the agent writes (scaffolding & tests):**
    - Create the target module files, imports, dataclasses/helper types, and function/method signatures with full Python 3.11+ type hints and docstrings.
